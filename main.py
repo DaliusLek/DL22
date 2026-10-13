@@ -1,7 +1,7 @@
 from aoi import load_aoi, get_bbox
-from copernicus_search import search_products
+from copernicus_search import search_products, CopernicusSearchError
 from coverage import calculate_coverage
-from clouds import prepare_geometry, calculate_cloud_percentage
+from clouds import prepare_geometry, calculate_cloud_percentage, CloudAuthenticationError
 from auth import get_access_token, get_download_token
 from download import (
     prepare_downloads,
@@ -40,9 +40,26 @@ def search_data():
     print()
     print("Ieškoma Sentinel-2 produktų...")
 
-    products = search_products(bbox)
+    try:
+        products = search_products(bbox)
+
+    except CopernicusSearchError as error:
+        print()
+        print("==============================================")
+        print("COPERNICUS PAIEŠKOS KLAIDA")
+        print("==============================================")
+        print(f"Klaida: {error}")
+        print()
+        print("Patikrink interneto ryšį arba bandyk vėliau.")
+        print("Grįžtama į pagrindinį meniu...")
+        return
 
     print(f"Rasta produktų: {len(products)}")
+
+    if not products:
+        print()
+        print("Pasirinktu laikotarpiu produktų nerasta.")
+        return
 
     print()
     print("Skaičiuojamas Lietuvos padengimas...")
@@ -71,7 +88,16 @@ def search_data():
     print()
     print("Gaunamas Copernicus API tokenas...")
 
-    token = get_access_token()
+    try:
+        token = get_access_token()
+
+    except Exception as error:
+        print()
+        print("Nepavyko gauti Copernicus API tokeno.")
+        print(f"Klaida: {error}")
+        print()
+        print("Patikrink prisijungimo duomenis arba bandyk vėliau.")
+        return
 
     print("Paruošiama Lietuvos geometrija...")
 
@@ -113,6 +139,12 @@ def search_data():
 
             if cloud <= MAX_CLOUD_OVER_LT:
                 final_results.append(result)
+
+        except CloudAuthenticationError as error:
+            print()
+            print(f"Autentifikacijos klaida: {error}")
+            print("Debesuotumo tikrinimas nutrauktas.")
+            return
 
         except Exception as error:
 
@@ -166,6 +198,12 @@ def search_data():
                 if cloud <= MAX_CLOUD_OVER_LT:
                     final_results.append(result)
 
+            except CloudAuthenticationError as error:
+                print()
+                print(f"Autentifikacijos klaida: {error}")
+                print("Debesuotumo tikrinimas nutrauktas.")
+                return
+
             except Exception as error:
 
                 print(
@@ -201,10 +239,18 @@ def search_data():
     if not final_results:
 
         print()
-        print(
-            "Nėra tinkamų datų pagal "
-            "nustatytus kriterijus."
-        )
+
+        if failed_dates:
+            print(
+                "Tinkamų datų nepatvirtinta. "
+                "Kai kurių datų debesuotumo "
+                "nepavyko patikrinti dėl klaidų."
+            )
+        else:
+            print(
+                "Nėra tinkamų datų pagal "
+                "nustatytus kriterijus."
+            )
 
         return
 

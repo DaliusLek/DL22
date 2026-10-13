@@ -1,20 +1,29 @@
-import requests
-
-from datetime import datetime, timedelta
-
-from shapely.geometry import shape, mapping
-from shapely.ops import transform
-from pyproj import Transformer
 
 import time
-import requests
 from datetime import datetime, timedelta
+
+import requests
 from shapely.geometry import shape, mapping
 from shapely.ops import transform
 from pyproj import Transformer
 
 
 STATS_URL = "https://sh.dataspace.copernicus.eu/statistics/v1"
+
+MAX_RETRIES = 4
+REQUEST_TIMEOUT = (10, 30)
+
+RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
+class CloudCalculationError(Exception):
+    """Klaida skaiciuojant Sentinel-2 debesuotuma."""
+    pass
+
+
+class CloudAuthenticationError(CloudCalculationError):
+    """Copernicus autentifikacijos klaida."""
+    pass
 
 
 EVALSCRIPT = """
@@ -56,6 +65,9 @@ function evaluatePixel(sample) {
 
 
 def prepare_geometry(geometry):
+    """
+    Transformuoja Lietuvos AOI is EPSG:4326 i EPSG:3035.
+    """
 
     aoi = shape(geometry)
 
@@ -73,12 +85,115 @@ def prepare_geometry(geometry):
     return mapping(aoi_3035)
 
 
+def request_statistics(session, request_body, token, max_attempts):
+    """
+    Siuncia Statistical API uzklausa su retry mechanizmu.
+    """
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json"
+    }
+
+    for attempt in range(1, max_attempts + 1):
+
+        try:
+            response = session.post(
+                STATS_URL,
+                json=request_body,
+                headers=headers,
+                timeout=REQUEST_TIMEOUT
+            )
+
+            status = response.status_code
+
+            if status in (401, 403):
+                raise CloudAuthenticationError(
+                    f"Copernicus autentifikacijos klaida "
+                    f"(HTTP {status}). "
+                    "Patikrink tokena ir prieigos teises."
+                )
+
+            if status in RETRY_STATUS_CODES:
+
+                if attempt == max_attempts:
+                    raise CloudCalculationError(
+                        f"Statistical API grazino HTTP {status} "
+                        f"po {max_attempts} bandymu."
+                    )
+
+                wait_time = min(
+                    5 * (2 ** (attempt - 1)),
+                    60
+                )
+
+                print(
+                    f"  HTTP {status} "
+                    f"(bandymas {attempt}/{max_attempts})"
+                )
+                print(
+                    f"  Kartojam po {wait_time} s..."
+                )
+
+                time.sleep(wait_time)
+                continue
+
+            response.raise_for_status()
+
+            try:
+                return response.json()
+
+            except ValueError as error:
+                raise CloudCalculationError(
+                    "Statistical API grazino netinkama JSON."
+                ) from error
+
+        except (
+            requests.exceptions.Timeout,
+            requests.exceptions.ConnectionError
+        ) as error:
+
+            if attempt == max_attempts:
+                raise CloudCalculationError(
+                    f"Statistical API rysio klaida po "
+                    f"{max_attempts} bandymu: {error}"
+                ) from error
+
+            wait_time = min(
+                5 * (2 ** (attempt - 1)),
+                60
+            )
+
+            print(
+                f"  Rysio klaida "
+                f"(bandymas {attempt}/{max_attempts})"
+            )
+            print(
+                f"  Kartojam po {wait_time} s..."
+            )
+
+            time.sleep(wait_time)
+
+        except requests.exceptions.HTTPError as error:
+            raise CloudCalculationError(
+                f"Statistical API HTTP klaida: {error}"
+            ) from error
+
+    raise CloudCalculationError(
+        "Nepavyko gauti Statistical API atsakymo."
+    )
+
+
 def calculate_cloud_percentage(
     date,
     geometry_3035,
     token,
-    max_attempts=4
+    max_attempts=MAX_RETRIES
 ):
+    """
+    Apskaiciuoja debesuotuma Lietuvos teritorijoje.
+    """
 
     start = datetime.strptime(date, "%Y-%m-%d")
     end = start + timedelta(days=1)
@@ -88,7 +203,10 @@ def calculate_cloud_percentage(
             "bounds": {
                 "geometry": geometry_3035,
                 "properties": {
-                    "crs": "http://www.opengis.net/def/crs/EPSG/0/3035"
+                    "crs": (
+                        "http://www.opengis.net/"
+                        "def/crs/EPSG/0/3035"
+                    )
                 }
             },
             "data": [
@@ -100,8 +218,12 @@ def calculate_cloud_percentage(
 
         "aggregation": {
             "timeRange": {
-                "from": start.strftime("%Y-%m-%dT00:00:00Z"),
-                "to": end.strftime("%Y-%m-%dT00:00:00Z")
+                "from": start.strftime(
+                    "%Y-%m-%dT00:00:00Z"
+                ),
+                "to": end.strftime(
+                    "%Y-%m-%dT00:00:00Z"
+                )
             },
 
             "aggregationInterval": {
@@ -115,86 +237,43 @@ def calculate_cloud_percentage(
         }
     }
 
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-        "Accept": "application/json"
-    }
+    with requests.Session() as session:
+        data = request_statistics(
+            session,
+            request_body,
+            token,
+            max_attempts
+        )
 
-    for attempt in range(1, max_attempts + 1):
+    try:
+        stats = (
+            data["data"][0]
+            ["outputs"]["cloud"]
+            ["bands"]["B0"]["stats"]
+        )
 
-        try:
+        mean = stats["mean"]
 
-            response = requests.post(
-                STATS_URL,
-                json=request_body,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                    "Accept": "application/json"
-                },
-                timeout=(10, 90)
+        if mean is None:
+            raise ValueError("Tuscia mean reiksme")
+
+        cloud_percentage = float(mean) * 100
+
+        if not 0 <= cloud_percentage <= 100:
+            raise ValueError(
+                "Debesuotumas nepatenka i 0-100% intervala"
             )
 
-            response.raise_for_status()
+        return cloud_percentage
 
-            data = response.json()
+    except (
+        KeyError,
+        IndexError,
+        TypeError,
+        ValueError
+    ) as error:
 
-            stats = (
-                data["data"][0]
-                ["outputs"]["cloud"]
-                ["bands"]["B0"]["stats"]
-            )
-
-            return stats["mean"] * 100
-
-        except (
-            requests.exceptions.ConnectTimeout,
-            requests.exceptions.ReadTimeout,
-            requests.exceptions.ConnectionError
-        ) as e:
-
-            print(
-                f"  Ryšio klaida "
-                f"(bandymas {attempt}/{max_attempts})"
-            )
-
-            if attempt == max_attempts:
-                raise
-
-            wait_time = 5 * attempt
-
-            print(
-                f"  Kartojam po {wait_time} s..."
-            )
-
-            time.sleep(wait_time)
-
-        except requests.exceptions.HTTPError as e:
-
-            status = e.response.status_code
-
-            print(
-                f"  HTTP {status} "
-                f"(bandymas {attempt}/{max_attempts})"
-            )
-
-            if status in [429, 500, 502, 503, 504]:
-
-                if attempt == max_attempts:
-                    raise
-
-                wait_time = 5 * attempt
-
-                print(
-                    f"  Kartojam po {wait_time} s..."
-                )
-
-                time.sleep(wait_time)
-
-            else:
-                raise
-
-    raise RuntimeError(
-        f"Nepavyko apskaičiuoti debesuotumo: {date}"
-    )
+        raise CloudCalculationError(
+            f"Nepavyko nuskaityti debesuotumo "
+            f"statistikos datai {date}: {error}"
+        ) from error

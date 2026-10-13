@@ -1,7 +1,7 @@
 AOI_FILE = r"C:\Users\daliu\Desktop\coetus\data\LR Teritorija.geojson"
 
-START_DATE = "2026-05-01"
-END_DATE = "2026-06-30"
+START_DATE = "2026-05-20"
+END_DATE = "2026-06-25"
 
 MAX_CLOUD = 100
 MIN_COVERAGE = 90
