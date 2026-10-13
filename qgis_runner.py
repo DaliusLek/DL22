@@ -1,0 +1,320 @@
+import os
+import subprocess
+from metadata import set_validation_status
+
+
+QGIS_ROOT = r"C:\Program Files\QGIS 3.44.12"
+
+QGIS_PYTHON = os.path.join(
+    QGIS_ROOT,
+    "bin",
+    "python.exe"
+)
+
+PYTHON_HOME = os.path.join(
+    QGIS_ROOT,
+    "apps",
+    "Python312"
+)
+
+QGIS_PREFIX = os.path.join(
+    QGIS_ROOT,
+    "apps",
+    "qgis-ltr"
+)
+
+QGIS_PYTHON_PATH = os.path.join(
+    QGIS_PREFIX,
+    "python"
+)
+
+
+def run_qgis_processing(date):
+
+    if not os.path.exists(QGIS_PYTHON):
+
+        print()
+        print("KLAIDA: QGIS Python nerastas.")
+        print(f"Ieškota: {QGIS_PYTHON}")
+
+        return False
+
+    if not os.path.exists(PYTHON_HOME):
+
+        print()
+        print("KLAIDA: QGIS Python HOME nerastas.")
+        print(f"Ieškota: {PYTHON_HOME}")
+
+        return False
+
+    if not os.path.exists(QGIS_PYTHON_PATH):
+
+        print()
+        print("KLAIDA: QGIS Python moduliai nerasti.")
+        print(f"Ieškota: {QGIS_PYTHON_PATH}")
+
+        return False
+
+    script_dir = os.path.dirname(
+        os.path.abspath(__file__)
+    )
+
+    script_path = os.path.join(
+        script_dir,
+        "qgis_process.py"
+    )
+
+    if not os.path.exists(script_path):
+
+        print()
+        print("KLAIDA: qgis_process.py nerastas.")
+        print(f"Ieškota: {script_path}")
+
+        return False
+
+    
+
+    env = os.environ.copy()
+
+    env["PYTHONHOME"] = PYTHON_HOME
+    env["QGIS_PREFIX_PATH"] = QGIS_PREFIX
+
+    python_paths = [
+        QGIS_PYTHON_PATH,
+        os.path.join(
+            QGIS_PREFIX,
+            "python",
+            "plugins"
+        )
+    ]
+
+    env["PYTHONPATH"] = os.pathsep.join(python_paths)
+
+    # Qt pluginai
+    QT_PLUGIN_PATH = os.path.join(
+        QGIS_ROOT,
+        "apps",
+        "qt5",
+        "plugins"
+    )
+
+    QT_PLATFORM_PLUGIN_PATH = os.path.join(
+        QT_PLUGIN_PATH,
+        "platforms"
+    )
+
+    env["QT_PLUGIN_PATH"] = QT_PLUGIN_PATH
+    env["QT_QPA_PLATFORM_PLUGIN_PATH"] = QT_PLATFORM_PLUGIN_PATH
+
+
+    GDAL_DATA = os.path.join(
+        QGIS_ROOT,
+        "apps",
+        "gdal",
+        "share",
+        "gdal"
+    )
+
+    env["GDAL_DATA"] = GDAL_DATA
+
+    path_parts = [
+        os.path.join(
+            QGIS_ROOT,
+            "bin"
+        ),
+
+        os.path.join(
+            PYTHON_HOME
+        ),
+
+        os.path.join(
+            PYTHON_HOME,
+            "Scripts"
+        ),
+
+        os.path.join(
+            QGIS_PREFIX,
+            "bin"
+        ),
+
+        os.path.join(
+            QGIS_ROOT,
+            "apps",
+            "qt5",
+            "bin"
+        ),
+
+        env.get(
+            "PATH",
+            ""
+        )
+    ]
+
+    env["PATH"] = os.pathsep.join(
+        path_parts
+    )
+
+    print()
+    print("==============================================")
+    print("PALEIDŽIAMAS QGIS PROCESSING")
+    print("==============================================")
+
+    print(f"Data: {date}")
+    # print(f"Python: {QGIS_PYTHON}")
+    # print(f"Python home: {PYTHON_HOME}")
+    # print(f"QGIS prefix: {QGIS_PREFIX}")
+    # print(f"QGIS Python: {QGIS_PYTHON_PATH}")
+
+    print()
+
+    try:
+
+        result = subprocess.run(
+            [
+                QGIS_PYTHON,
+                script_path,
+                date
+            ],
+            env=env
+        )
+
+        print()
+
+        if result.returncode == 0:
+
+            print(
+                "QGIS apdorojimas baigtas."
+            )
+
+            return True
+
+        print(
+            "QGIS procesas baigėsi su klaida."
+        )
+
+        print(
+            f"Return code: "
+            f"{result.returncode}"
+        )
+
+        return False
+
+    except Exception as error:
+
+        print()
+        print(
+            f"Nepavyko paleisti QGIS: "
+            f"{error}"
+        )
+
+        return False
+
+def run_qgis_validation(date):
+
+    if not os.path.exists(QGIS_PYTHON):
+        print("KLAIDA: QGIS Python nerastas.")
+        return False
+
+    script_dir = os.path.dirname(
+        os.path.abspath(__file__)
+    )
+
+    script_path = os.path.join(
+        script_dir,
+        "qgis_process.py"
+    )
+
+    env = os.environ.copy()
+
+    env["PYTHONHOME"] = PYTHON_HOME
+    env["QGIS_PREFIX_PATH"] = QGIS_PREFIX
+
+    env["PYTHONPATH"] = os.pathsep.join([
+        QGIS_PYTHON_PATH,
+        os.path.join(
+            QGIS_PREFIX,
+            "python",
+            "plugins"
+        )
+    ])
+
+    qt_plugin_path = os.path.join(
+        QGIS_ROOT,
+        "apps",
+        "qt5",
+        "plugins"
+    )
+
+    env["QT_PLUGIN_PATH"] = qt_plugin_path
+
+    env["QT_QPA_PLATFORM_PLUGIN_PATH"] = os.path.join(
+        qt_plugin_path,
+        "platforms"
+    )
+
+    env["GDAL_DATA"] = os.path.join(
+        QGIS_ROOT,
+        "apps",
+        "gdal",
+        "share",
+        "gdal"
+    )
+
+    env["PATH"] = os.pathsep.join([
+        os.path.join(QGIS_ROOT, "bin"),
+        PYTHON_HOME,
+        os.path.join(PYTHON_HOME, "Scripts"),
+        os.path.join(QGIS_PREFIX, "bin"),
+        os.path.join(QGIS_ROOT, "apps", "qt5", "bin"),
+        env.get("PATH", "")
+    ])
+
+    print()
+    print("==============================================")
+    print("PALEIDŽIAMA RASTERIŲ PATIKRA")
+    print("==============================================")
+    print(f"Data: {date}")
+    print()
+
+    try:
+
+        result = subprocess.run(
+            [
+                QGIS_PYTHON,
+                script_path,
+                date,
+                "validate"
+            ],
+            env=env
+        )
+
+        print()
+
+        if result.returncode == 0:
+
+            set_validation_status(
+                date,
+                True
+            )
+
+            print("Patikra baigta sėkmingai.")
+            print("Validacijos statusas išsaugotas.")
+
+            return True
+
+        set_validation_status(
+            date,
+            False
+        )
+
+        print("Patikros metu rasta problemų.")
+
+        return False
+
+    except Exception as error:
+
+        print(
+            f"Nepavyko paleisti patikros: {error}"
+        )
+
+        return False
