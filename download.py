@@ -1,7 +1,8 @@
 import os
 import requests
 
-from config import DOWNLOAD_BASE_DIR
+# from config import DOWNLOAD_BASE_DIR
+import config
 
 
 def prepare_downloads(selected_products):
@@ -86,7 +87,7 @@ def download_products(
 ):
 
     download_dir = os.path.join(
-        DOWNLOAD_BASE_DIR,
+        config.DOWNLOAD_BASE_DIR,
         selected_date
     )
 

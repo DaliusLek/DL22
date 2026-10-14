@@ -2,7 +2,8 @@
 import time
 import requests
 
-from config import START_DATE, END_DATE, MAX_CLOUD
+# from config import START_DATE, END_DATE, MAX_CLOUD
+import config
 
 
 STAC_URL = (
@@ -93,13 +94,15 @@ def search_products(bbox):
     params = {
         "bbox": ",".join(map(str, bbox)),
         "datetime": (
-            f"{START_DATE}T00:00:00Z/"
-            f"{END_DATE}T23:59:59Z"
+            f"{config.START_DATE}T00:00:00Z/"
+            f"{config.END_DATE}T23:59:59Z"
         ),
         "limit": 100,
         "filter-lang": "cql2-text",
-        "filter": f"eo:cloud_cover <= {MAX_CLOUD}"
+        "filter": f"eo:cloud_cover <= {config.MAX_CLOUD}"
     }
+
+    
 
     products = []
     url = STAC_URL

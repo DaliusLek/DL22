@@ -1,7 +1,7 @@
 import os
 import shutil
-from config import DOWNLOAD_BASE_DIR
-
+# from config import DOWNLOAD_BASE_DIR
+import config
 
 def format_size(size_bytes):
     gb = size_bytes / (1024 ** 3)
@@ -35,7 +35,7 @@ def get_path_size(path):
 
 
 def get_cleanup_info(date):
-    date_dir = os.path.join(DOWNLOAD_BASE_DIR, date)
+    date_dir = os.path.join(config.DOWNLOAD_BASE_DIR, date)
     processed_dir = os.path.join(date_dir, "processed")
 
     zip_files = [
@@ -100,7 +100,7 @@ def delete_directory(directory):
 def cleanup_date(date, full_cleanup=False):
     info = get_cleanup_info(date)
 
-    before_free = shutil.disk_usage(DOWNLOAD_BASE_DIR).free
+    before_free = shutil.disk_usage(config.DOWNLOAD_BASE_DIR).free
 
     print()
     print("==============================================")
@@ -133,7 +133,7 @@ def cleanup_date(date, full_cleanup=False):
         for safe_dir in info["safe_dirs"]:
             delete_directory(safe_dir)
 
-    after_free = shutil.disk_usage(DOWNLOAD_BASE_DIR).free
+    after_free = shutil.disk_usage(config.DOWNLOAD_BASE_DIR).free
     freed = max(0, after_free - before_free)
 
     print()

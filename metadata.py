@@ -1,7 +1,8 @@
 import os
 import json
 
-from config import DOWNLOAD_BASE_DIR
+# from config import DOWNLOAD_BASE_DIR
+import config
 
 
 def save_metadata(selected, selected_products):
@@ -9,7 +10,7 @@ def save_metadata(selected, selected_products):
     date = selected["date"]
 
     date_dir = os.path.join(
-        DOWNLOAD_BASE_DIR,
+        config.DOWNLOAD_BASE_DIR,
         date
     )
 
@@ -50,7 +51,7 @@ def save_metadata(selected, selected_products):
 def set_validation_status(date, validated):
 
     date_dir = os.path.join(
-        DOWNLOAD_BASE_DIR,
+        config.DOWNLOAD_BASE_DIR,
         date
     )
 

@@ -15,10 +15,11 @@ from product_selection import (
     select_minimal_products,
     inspect_download_assets
 )
-from config import (MIN_COVERAGE, MAX_CLOUD_OVER_LT, 
-                    AOI_FILE, DOWNLOAD_BASE_DIR, 
-                    STAC_URL, MAX_CLOUD, 
-                    START_DATE, END_DATE)
+# from config import (MIN_COVERAGE, MAX_CLOUD_OVER_LT, 
+                    # AOI_FILE, DOWNLOAD_BASE_DIR, 
+                    # STAC_URL, MAX_CLOUD, 
+                    # START_DATE, END_DATE)
+import config
 from metadata import save_metadata
 from local_data import get_downloaded_dates
 from extract import extract_products
@@ -73,12 +74,12 @@ def search_data():
     coverage_candidates = [
         result
         for result in results
-        if result["coverage"] >= MIN_COVERAGE
+        if result["coverage"] >= config.MIN_COVERAGE
     ]
 
     print(
         f"Rasta {len(coverage_candidates)} datų "
-        f"su bent {MIN_COVERAGE}% padengimu."
+        f"su bent {config.MIN_COVERAGE}% padengimu."
     )
 
     if not coverage_candidates:
@@ -138,7 +139,7 @@ def search_data():
                 f"  Debesuotumas: {cloud:.2f}%"
             )
 
-            if cloud <= MAX_CLOUD_OVER_LT:
+            if cloud <= config.MAX_CLOUD_OVER_LT:
                 final_results.append(result)
 
         except CloudAuthenticationError as error:
@@ -196,7 +197,7 @@ def search_data():
                     f"  Debesuotumas: {cloud:.2f}%"
                 )
 
-                if cloud <= MAX_CLOUD_OVER_LT:
+                if cloud <= config.MAX_CLOUD_OVER_LT:
                     final_results.append(result)
 
             except CloudAuthenticationError as error:
@@ -220,8 +221,8 @@ def search_data():
     print()
     print(
         f"Tinkamų datų: {len(final_results)} "
-        f"(coverage >= {MIN_COVERAGE}% ir "
-        f"cloud <= {MAX_CLOUD_OVER_LT}%)"
+        f"(coverage >= {config.MIN_COVERAGE}% ir "
+        f"cloud <= {config.MAX_CLOUD_OVER_LT}%)"
     )
 
     if failed_dates:
@@ -260,6 +261,8 @@ def search_data():
     print("1 - Pagal datą")
     print("2 - Pagal debesuotumą")
     print("3 - Pagal padengiamumą")
+    print()
+    print("0 - Grįžti į pagrindinį meniu")
 
     choice = input(
         "Pasirinkimas: "
@@ -283,6 +286,14 @@ def search_data():
             key=lambda x: x["coverage"],
             reverse=True
         )
+
+    elif choice == "0":
+        
+        print()
+        print(
+            "Grįžtama į pagrindinį meniu..."
+        )
+        return
 
     else:
 
@@ -322,6 +333,7 @@ def search_data():
     print()
     print("PASIRINK DATĄ")
     print("-----------------------------------")
+    print("0 - Grįžti į pagrindinį meniu")
 
     for index, result in enumerate(
         final_results,
@@ -339,6 +351,13 @@ def search_data():
         choice = input(
             "\nDatos numeris: "
         )
+
+        if choice == "0":
+            print()
+            print(
+                "Grįžtama į pagrindinį meniu..."
+            )
+            return
 
         try:
 
@@ -853,21 +872,21 @@ def show_settings():
     print("==============================================")
 
     print()
-    print(f"Pradžios data: {START_DATE}")
-    print(f"Pabaigos data: {END_DATE}")
+    print(f"Pradžios data: {config.START_DATE}")
+    print(f"Pabaigos data: {config.END_DATE}")
 
     print()
     print(f"AOI failas:")
-    print(f"  {AOI_FILE}")
+    print(f"  {config.AOI_FILE}")
 
     print()
-    print(f"STAC debesuotumo riba: {MAX_CLOUD}%")
-    print(f"Minimalus padengiamumas: {MIN_COVERAGE}%")
-    print(f"Maksimalus debesuotumas: {MAX_CLOUD_OVER_LT}%")
+    print(f"STAC debesuotumo riba: {config.MAX_CLOUD}%")
+    print(f"Minimalus padengiamumas: {config.MIN_COVERAGE}%")
+    print(f"Maksimalus debesuotumas: {config.MAX_CLOUD_OVER_LT}%")
 
     print()
     print("Duomenų saugojimo vieta:")
-    print(f"  {DOWNLOAD_BASE_DIR}")
+    print(f"  {config.DOWNLOAD_BASE_DIR}")
 
     print()
     input("Spausk ENTER grįžti...")
@@ -919,6 +938,7 @@ def main():
         elif choice == "5":
 
             show_settings_menu()
+            config.reload_config()
 
         elif choice == "0":
 

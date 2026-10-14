@@ -1,7 +1,8 @@
 import os
 import json
 
-from config import DOWNLOAD_BASE_DIR
+# from config import DOWNLOAD_BASE_DIR
+import config
 
 
 EXPECTED_RASTERS = [
@@ -92,16 +93,16 @@ def get_downloaded_dates():
     dates = []
 
     if not os.path.exists(
-        DOWNLOAD_BASE_DIR
+        config.DOWNLOAD_BASE_DIR
     ):
         return dates
 
     for folder_name in os.listdir(
-        DOWNLOAD_BASE_DIR
+        config.DOWNLOAD_BASE_DIR
     ):
 
         folder_path = os.path.join(
-            DOWNLOAD_BASE_DIR,
+            config.DOWNLOAD_BASE_DIR,
             folder_name
         )
 

@@ -32,3 +32,20 @@ STAC_URL = (
 )
 
 DOWNLOAD_BASE_DIR = _settings["download_base_dir"]
+
+def reload_config():
+    global AOI_FILE, START_DATE, END_DATE
+    global MAX_CLOUD, MIN_COVERAGE, MAX_CLOUD_OVER_LT
+    global DOWNLOAD_BASE_DIR
+
+    settings = load_settings()
+
+    AOI_FILE = settings["aoi_file"]
+    START_DATE = settings["start_date"]
+    END_DATE = settings["end_date"]
+
+    MAX_CLOUD = settings["max_cloud"]
+    MIN_COVERAGE = settings["min_coverage"]
+    MAX_CLOUD_OVER_LT = settings["max_cloud_over_lt"]
+
+    DOWNLOAD_BASE_DIR = settings["download_base_dir"]

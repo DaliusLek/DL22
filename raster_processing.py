@@ -4,7 +4,8 @@ import glob
 from qgis.core import QgsRasterLayer
 import processing
 
-from config import DOWNLOAD_BASE_DIR, AOI_FILE
+# from config import DOWNLOAD_BASE_DIR, AOI_FILE
+import config
 
 
 TARGET_CRS = "EPSG:32635"
@@ -89,7 +90,7 @@ def process_raster(date, name, pattern):
     print("==============================================")
 
     date_dir = os.path.join(
-        DOWNLOAD_BASE_DIR,
+        config.DOWNLOAD_BASE_DIR,
         date
     )
 
@@ -424,7 +425,7 @@ def process_raster(date, name, pattern):
                     vrt_path,
 
                 "MASK":
-                    AOI_FILE,
+                    config.AOI_FILE,
 
                 "SOURCE_CRS":
                     TARGET_CRS,

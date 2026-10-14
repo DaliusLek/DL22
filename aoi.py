@@ -1,9 +1,10 @@
 import json
-from config import AOI_FILE
+# from config import AOI_FILE
+import config
 
 
 def load_aoi():
-    with open(AOI_FILE, "r", encoding="utf-8") as f:
+    with open(config.AOI_FILE, "r", encoding="utf-8") as f:
         aoi = json.load(f)
 
     return aoi["features"][0]["geometry"]

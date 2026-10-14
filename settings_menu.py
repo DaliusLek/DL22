@@ -65,8 +65,8 @@ def change_setting(settings, key, value_type):
 
     settings.update(updated)
 
-    print("Nustatymas issaugotas.")
-    print("Pakeitimai isigalios paleidus programa is naujo.")
+    print("Nustatymas išsaugotas.")
+    print("Grįžus į pagrindinį meniu, pakeitimai bus pritaikyti.")
 
 
 def show_settings_menu():

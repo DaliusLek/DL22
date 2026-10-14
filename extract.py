@@ -1,13 +1,14 @@
 import os
 import zipfile
 
-from config import DOWNLOAD_BASE_DIR
+# from config import DOWNLOAD_BASE_DIR
+import config
 
 
 def extract_products(date):
 
     date_dir = os.path.join(
-        DOWNLOAD_BASE_DIR,
+        config.DOWNLOAD_BASE_DIR,
         date
     )
 

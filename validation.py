@@ -2,7 +2,8 @@ import os
 
 from qgis.core import QgsRasterLayer
 
-from config import DOWNLOAD_BASE_DIR
+# from config import DOWNLOAD_BASE_DIR
+import config
 
 
 EXPECTED_RASTERS = [
@@ -108,7 +109,7 @@ def validate_raster(file_path):
 def validate_processed_rasters(date):
 
     processed_dir = os.path.join(
-        DOWNLOAD_BASE_DIR,
+        config.DOWNLOAD_BASE_DIR,
         date,
         "processed"
     )

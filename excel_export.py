@@ -4,11 +4,12 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment
 from openpyxl.utils import get_column_letter
 
-from config import (
-    DOWNLOAD_BASE_DIR,
-    MIN_COVERAGE,
-    MAX_CLOUD_OVER_LT
-)
+# from config import (
+    # DOWNLOAD_BASE_DIR,
+    # MIN_COVERAGE,
+    # MAX_CLOUD_OVER_LT
+# )
+import config
 
 from local_data import get_downloaded_dates
 
@@ -23,7 +24,7 @@ def export_dates_to_excel():
         return False
 
     output_path = os.path.join(
-        DOWNLOAD_BASE_DIR,
+        config.DOWNLOAD_BASE_DIR,
         "Sentinel2_LT_datos.xlsx"
     )
 
@@ -71,8 +72,8 @@ def export_dates_to_excel():
         )
 
         suitable = (
-            coverage >= MIN_COVERAGE
-            and cloud <= MAX_CLOUD_OVER_LT
+            coverage >= config.MIN_COVERAGE
+            and cloud <= config.MAX_CLOUD_OVER_LT
         )
 
         selected = item.get(
