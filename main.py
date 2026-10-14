@@ -25,6 +25,7 @@ from extract import extract_products
 from qgis_runner import run_qgis_processing, run_qgis_validation
 from excel_export import export_dates_to_excel
 from cleanup import cleanup_menu
+from settings_menu import show_settings_menu
 
 
 def search_data():
@@ -917,7 +918,7 @@ def main():
 
         elif choice == "5":
 
-            show_settings()
+            show_settings_menu()
 
         elif choice == "0":
 
