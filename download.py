@@ -80,243 +80,414 @@ def confirm_download():
         print("Įvesk y arba n.")
 
 
+# def download_products(
+#     downloads,
+#     selected_date,
+#     token
+# ):
+
+#     download_dir = os.path.join(
+#         config.DOWNLOAD_BASE_DIR,
+#         selected_date
+#     )
+
+#     os.makedirs(
+#         download_dir,
+#         exist_ok=True
+#     )
+
+#     session = requests.Session()
+
+#     session.headers.update({
+#         "Authorization": f"Bearer {token}",
+#         "User-Agent": "Mozilla/5.0",
+#         "Accept": "*/*"
+#     })
+
+#     print()
+#     print("==============================================")
+#     print("download starting...")
+#     print("==============================================")
+#     print(f"Aplankas: {download_dir}")
+
+#     for index, item in enumerate(
+#         downloads,
+#         start=1
+#     ):
+
+#         product_id = item["id"]
+#         url = item["url"]
+
+#         file_path = os.path.join(
+#             download_dir,
+#             f"{product_id}.zip"
+#         )
+
+#         part_path = file_path + ".part"
+
+#         if os.path.exists(file_path):
+
+#             print()
+#             print(
+#                 f"[{index}/{len(downloads)}] "
+#                 f"already exists:"
+#             )
+
+#             print(
+#                 f"  {product_id}"
+#             )
+
+#             continue
+
+#         print()
+#         print(
+#             f"[{index}/{len(downloads)}] "
+#             f"downloading:"
+#         )
+
+#         print(
+#             f"  {product_id}"
+#         )
+
+#         try:
+
+#             response = session.get(
+#                 url,
+#                 stream=True,
+#                 timeout=(15, 120),
+#                 allow_redirects=True
+#             )
+
+#             print(
+#                 f"  STATUS: "
+#                 f"{response.status_code}"
+#             )
+
+#             print(
+#                 f"  FINAL URL: "
+#                 f"{response.url}"
+#             )
+
+#             if response.status_code != 200:
+
+#                 print()
+#                 print("  RESPONSE:")
+
+#                 try:
+#                     print(
+#                         response.text[:1000]
+#                     )
+
+#                 except Exception:
+#                     print(
+#                         "Nepavyko nuskaityti "
+#                         "serverio atsakymo."
+#                     )
+
+#                 response.raise_for_status()
+
+#             total_size = int(
+#                 response.headers.get(
+#                     "content-length",
+#                     0
+#                 )
+#             )
+
+#             downloaded = 0
+
+#             if os.path.exists(part_path):
+#                 os.remove(part_path)
+
+#             with open(
+#                 part_path,
+#                 "wb"
+#             ) as file:
+
+#                 for chunk in response.iter_content(
+#                     chunk_size=1024 * 1024
+#                 ):
+
+#                     if not chunk:
+#                         continue
+
+#                     file.write(chunk)
+
+#                     downloaded += len(chunk)
+
+#                     downloaded_mb = (
+#                         downloaded
+#                         / 1024
+#                         / 1024
+#                     )
+
+#                     if total_size > 0:
+
+#                         percent = (
+#                             downloaded
+#                             / total_size
+#                             * 100
+#                         )
+
+#                         total_mb = (
+#                             total_size
+#                             / 1024
+#                             / 1024
+#                         )
+
+#                         print(
+#                             f"\r  "
+#                             f"{percent:6.2f}% | "
+#                             f"{downloaded_mb:.1f} MB "
+#                             f"/ {total_mb:.1f} MB",
+#                             end="",
+#                             flush=True
+#                         )
+
+#                     else:
+
+#                         print(
+#                             f"\r  "
+#                             f"{downloaded_mb:.1f} MB",
+#                             end="",
+#                             flush=True
+#                         )
+
+#             print()
+
+#             os.replace(
+#                 part_path,
+#                 file_path
+#             )
+
+#             print("  finished.")
+
+#         except requests.exceptions.ConnectTimeout:
+
+#             print()
+#             print(
+#                 "  KLAIDA: nepavyko "
+#                 "prisijungti prie serverio "
+#                 "per 15 s."
+#             )
+
+#             if os.path.exists(part_path):
+#                 os.remove(part_path)
+
+#         except requests.exceptions.ReadTimeout:
+
+#             print()
+#             print(
+#                 "  KLAIDA: serveris per ilgai "
+#                 "neatsiuntė duomenų."
+#             )
+
+#             if os.path.exists(part_path):
+#                 os.remove(part_path)
+
+#         except requests.exceptions.HTTPError as error:
+
+#             print()
+#             print(
+#                 f"  HTTP KLAIDA: {error}"
+#             )
+
+#             if os.path.exists(part_path):
+#                 os.remove(part_path)
+
+#         except requests.exceptions.ConnectionError as error:
+
+#             print()
+#             print(
+#                 f"  RYŠIO KLAIDA: {error}"
+#             )
+
+#             if os.path.exists(part_path):
+#                 os.remove(part_path)
+
+#         except Exception as error:
+
+#             print()
+#             print(
+#                 f"  NENUMATYTA KLAIDA: "
+#                 f"{error}"
+#             )
+
+#             if os.path.exists(part_path):
+#                 os.remove(part_path)
+
+#     print()
+#     print("==============================================")
+#     print("download finished..")
+#     print("==============================================")
+#     print(f"Aplankas: {download_dir}")
+
+
+
+
+
 def download_products(
     downloads,
     selected_date,
-    token
+    token,
+    progress_callback=None,
 ):
+    import os
+    import requests
+    import config
+
+    def report(message, **details):
+        print(message)
+        if progress_callback:
+            progress_callback(message, details)
 
     download_dir = os.path.join(
-        config.DOWNLOAD_BASE_DIR,
-        selected_date
+        config.DOWNLOAD_BASE_DIR, selected_date
     )
-
-    os.makedirs(
-        download_dir,
-        exist_ok=True
-    )
+    os.makedirs(download_dir, exist_ok=True)
 
     session = requests.Session()
-
     session.headers.update({
         "Authorization": f"Bearer {token}",
         "User-Agent": "Mozilla/5.0",
-        "Accept": "*/*"
+        "Accept": "*/*",
     })
 
-    print()
-    print("==============================================")
-    print("download starting...")
-    print("==============================================")
-    print(f"Aplankas: {download_dir}")
+    successful = []
+    skipped = []
+    failed = []
 
-    for index, item in enumerate(
-        downloads,
-        start=1
-    ):
+    total_products = len(downloads)
+    report(
+        f"Pradedamas atsisiuntimas. Produktų: {total_products}.",
+        event="start",
+        total=total_products,
+        directory=download_dir,
+    )
 
+    for index, item in enumerate(downloads, start=1):
         product_id = item["id"]
         url = item["url"]
-
-        file_path = os.path.join(
-            download_dir,
-            f"{product_id}.zip"
-        )
-
+        file_path = os.path.join(download_dir, f"{product_id}.zip")
         part_path = file_path + ".part"
 
-        if os.path.exists(file_path):
-
-            print()
-            print(
-                f"[{index}/{len(downloads)}] "
-                f"already exists:"
+        if os.path.isfile(file_path) and os.path.getsize(file_path) > 0:
+            skipped.append(product_id)
+            report(
+                f"[{index}/{total_products}] Failas jau yra: {product_id}",
+                event="skipped",
+                index=index,
+                total=total_products,
+                product=product_id,
             )
-
-            print(
-                f"  {product_id}"
-            )
-
             continue
 
-        print()
-        print(
-            f"[{index}/{len(downloads)}] "
-            f"downloading:"
-        )
-
-        print(
-            f"  {product_id}"
+        report(
+            f"[{index}/{total_products}] Pradedamas: {product_id}",
+            event="product_start",
+            index=index,
+            total=total_products,
+            product=product_id,
+            percent=0,
         )
 
         try:
-
-            response = session.get(
+            with session.get(
                 url,
                 stream=True,
                 timeout=(15, 120),
-                allow_redirects=True
-            )
+                allow_redirects=True,
+            ) as response:
+                response.raise_for_status()
 
-            print(
-                f"  STATUS: "
-                f"{response.status_code}"
-            )
-
-            print(
-                f"  FINAL URL: "
-                f"{response.url}"
-            )
-
-            if response.status_code != 200:
-
-                print()
-                print("  RESPONSE:")
+                total_size = int(response.headers.get("content-length", 0))
+                downloaded = 0
 
                 try:
-                    print(
-                        response.text[:1000]
+                    with open(part_path, "wb") as file:
+                        for chunk in response.iter_content(
+                            chunk_size=1024 * 1024
+                        ):
+                            if not chunk:
+                                continue
+
+                            file.write(chunk)
+                            downloaded += len(chunk)
+
+                            percent = (
+                                min(100, downloaded * 100 / total_size)
+                                if total_size > 0
+                                else None
+                            )
+
+                            report(
+                                f"{product_id}: "
+                                f"{downloaded / 1024 / 1024:.1f} MB"
+                                + (
+                                    f" / {total_size / 1024 / 1024:.1f} MB"
+                                    if total_size > 0 else ""
+                                ),
+                                event="progress",
+                                index=index,
+                                total=total_products,
+                                product=product_id,
+                                downloaded=downloaded,
+                                total_bytes=total_size,
+                                percent=percent,
+                            )
+
+                    if not os.path.isfile(part_path) or os.path.getsize(part_path) == 0:
+                        raise RuntimeError("Gautas tuščias ZIP failas.")
+
+                    os.replace(part_path, file_path)
+                    successful.append(product_id)
+
+                    report(
+                        f"[{index}/{total_products}] Baigta: {product_id}",
+                        event="product_complete",
+                        index=index,
+                        total=total_products,
+                        product=product_id,
+                        percent=100,
                     )
 
                 except Exception:
-                    print(
-                        "Nepavyko nuskaityti "
-                        "serverio atsakymo."
-                    )
+                    if os.path.exists(part_path):
+                        os.remove(part_path)
+                    raise
 
-                response.raise_for_status()
-
-            total_size = int(
-                response.headers.get(
-                    "content-length",
-                    0
-                )
-            )
-
-            downloaded = 0
-
+        except Exception as exc:
             if os.path.exists(part_path):
-                os.remove(part_path)
+                try:
+                    os.remove(part_path)
+                except OSError:
+                    pass
 
-            with open(
-                part_path,
-                "wb"
-            ) as file:
-
-                for chunk in response.iter_content(
-                    chunk_size=1024 * 1024
-                ):
-
-                    if not chunk:
-                        continue
-
-                    file.write(chunk)
-
-                    downloaded += len(chunk)
-
-                    downloaded_mb = (
-                        downloaded
-                        / 1024
-                        / 1024
-                    )
-
-                    if total_size > 0:
-
-                        percent = (
-                            downloaded
-                            / total_size
-                            * 100
-                        )
-
-                        total_mb = (
-                            total_size
-                            / 1024
-                            / 1024
-                        )
-
-                        print(
-                            f"\r  "
-                            f"{percent:6.2f}% | "
-                            f"{downloaded_mb:.1f} MB "
-                            f"/ {total_mb:.1f} MB",
-                            end="",
-                            flush=True
-                        )
-
-                    else:
-
-                        print(
-                            f"\r  "
-                            f"{downloaded_mb:.1f} MB",
-                            end="",
-                            flush=True
-                        )
-
-            print()
-
-            os.replace(
-                part_path,
-                file_path
+            failed.append({"product": product_id, "error": str(exc)})
+            report(
+                f"[{index}/{total_products}] KLAIDA: {product_id}: {exc}",
+                event="product_failed",
+                index=index,
+                total=total_products,
+                product=product_id,
+                error=str(exc),
             )
 
-            print("  finished.")
+    session.close()
 
-        except requests.exceptions.ConnectTimeout:
+    summary = {
+        "directory": download_dir,
+        "total": total_products,
+        "successful": successful,
+        "skipped": skipped,
+        "failed": failed,
+        "complete": len(failed) == 0,
+    }
 
-            print()
-            print(
-                "  KLAIDA: nepavyko "
-                "prisijungti prie serverio "
-                "per 15 s."
-            )
+    report(
+        f"Atsisiuntimas baigtas. Pavyko: {len(successful)}, "
+        f"jau buvo: {len(skipped)}, nepavyko: {len(failed)}.",
+        event="complete",
+        summary=summary,
+    )
 
-            if os.path.exists(part_path):
-                os.remove(part_path)
-
-        except requests.exceptions.ReadTimeout:
-
-            print()
-            print(
-                "  KLAIDA: serveris per ilgai "
-                "neatsiuntė duomenų."
-            )
-
-            if os.path.exists(part_path):
-                os.remove(part_path)
-
-        except requests.exceptions.HTTPError as error:
-
-            print()
-            print(
-                f"  HTTP KLAIDA: {error}"
-            )
-
-            if os.path.exists(part_path):
-                os.remove(part_path)
-
-        except requests.exceptions.ConnectionError as error:
-
-            print()
-            print(
-                f"  RYŠIO KLAIDA: {error}"
-            )
-
-            if os.path.exists(part_path):
-                os.remove(part_path)
-
-        except Exception as error:
-
-            print()
-            print(
-                f"  NENUMATYTA KLAIDA: "
-                f"{error}"
-            )
-
-            if os.path.exists(part_path):
-                os.remove(part_path)
-
-    print()
-    print("==============================================")
-    print("download finished..")
-    print("==============================================")
-    print(f"Aplankas: {download_dir}")
+    return summary

@@ -144,6 +144,12 @@ def process_raster(date, name, pattern):
         pattern
     )
 
+    print(f"DEBUG DOWNLOAD_BASE_DIR: {config.DOWNLOAD_BASE_DIR}")
+    print(f"DEBUG DATE_DIR: {date_dir}")
+    print(f"DEBUG DATE_DIR EXISTS: {os.path.isdir(date_dir)}")
+    print(f"DEBUG JP2 COUNT: {len(find_files(date_dir, '*.jp2'))}")
+    print(f"DEBUG FIRST JP2: {find_files(date_dir, '*.jp2')[:5]}")
+
     if not files:
 
         print(

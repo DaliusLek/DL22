@@ -1,0 +1,660 @@
+"""Grafinė Sentinel-2 LT sąsaja (PySide6).
+
+Integruoja esamus projekto servisus. Nustatymai saugomi atskirame JSON faile;
+Copernicus prisijungimo duomenys ten nekopijuojami.
+"""
+from __future__ import annotations
+
+import inspect
+import json
+import sys
+import traceback
+from datetime import date
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QThread, Signal, Slot, QFile, QUrl, QDate, QSignalBlocker
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtUiTools import QUiLoader
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QPushButton, QStackedWidget, QMessageBox,
+    QTableWidget, QTableWidgetItem, QProgressBar, QLabel, QFileDialog,
+    QLineEdit, QCheckBox, QDateEdit, QSpinBox, QComboBox, QHeaderView,
+    QAbstractItemView,
+)
+
+from search_service import run_search
+from download_service import prepare_date_download, start_date_download, save_date_metadata
+from local_data import get_downloaded_dates
+import config
+
+BASE_DIR = Path(__file__).resolve().parent
+SETTINGS_PATH = BASE_DIR / ".sentinel_gui_settings.json"
+
+
+def _set_existing_attrs(module, names, value):
+    """Atnaujina konfigūracijos reikšmes ir moduliuose, kurie jas importavo tiesiogiai."""
+    if module is None:
+        return
+    for name in names:
+        if hasattr(module, name):
+            try:
+                setattr(module, name, value)
+            except Exception:
+                pass
+
+
+def apply_backend_settings(settings):
+    """Perduoda GUI reikšmes esamiems projekto moduliams nekeičiant jų API."""
+    start = settings.get("start_date")
+    end = settings.get("end_date")
+    min_cov = int(settings.get("min_coverage", getattr(config, "MIN_COVERAGE", 0)))
+    max_cloud = int(settings.get("max_cloud", getattr(config, "MAX_CLOUD", 100)))
+    data_dir = str(settings.get("data_directory", "")).strip()
+    territory = str(settings.get("territory_file", "")).strip()
+
+    _set_existing_attrs(config, ("START_DATE", "DATE_FROM", "SEARCH_START_DATE"), start)
+    _set_existing_attrs(config, ("END_DATE", "DATE_TO", "SEARCH_END_DATE"), end)
+    _set_existing_attrs(config, ("MIN_COVERAGE", "MIN_COVERAGE_PERCENT"), min_cov)
+    _set_existing_attrs(config, ("MAX_CLOUD", "MAX_CLOUD_OVER_LT", "MAX_CLOUD_PERCENT"), max_cloud)
+    if data_dir:
+        _set_existing_attrs(config, ("DOWNLOAD_BASE_DIR", "DOWNLOAD_DIR", "DATA_DIRECTORY"), data_dir)
+    if territory:
+        _set_existing_attrs(config, ("AOI_FILE", "TERRITORY_FILE"), territory)
+
+    # Kai kiti moduliai naudoja `from config import ...`, pakeičiame ir jų lokalias reikšmes.
+    for module_name, module in list(sys.modules.items()):
+        if module is None:
+            continue
+        if module_name in {"config", "gui_app"}:
+            continue
+        _set_existing_attrs(module, ("START_DATE", "DATE_FROM", "SEARCH_START_DATE"), start)
+        _set_existing_attrs(module, ("END_DATE", "DATE_TO", "SEARCH_END_DATE"), end)
+        _set_existing_attrs(module, ("MIN_COVERAGE", "MIN_COVERAGE_PERCENT"), min_cov)
+        _set_existing_attrs(module, ("MAX_CLOUD", "MAX_CLOUD_OVER_LT", "MAX_CLOUD_PERCENT"), max_cloud)
+        if data_dir:
+            _set_existing_attrs(module, ("DOWNLOAD_BASE_DIR", "DOWNLOAD_DIR", "DATA_DIRECTORY"), data_dir)
+        if territory:
+            _set_existing_attrs(module, ("AOI_FILE", "TERRITORY_FILE"), territory)
+
+
+def call_search(settings, progress_callback):
+    """Palaiko run_search(progress=...) ir, jei yra, tiesioginius filtrų parametrus."""
+    signature = inspect.signature(run_search)
+    params = signature.parameters
+    kwargs = {}
+    if "progress" in params:
+        kwargs["progress"] = progress_callback
+    aliases = {
+        "start_date": settings.get("start_date"),
+        "end_date": settings.get("end_date"),
+        "min_coverage": settings.get("min_coverage"),
+        "max_cloud": settings.get("max_cloud"),
+        "territory_file": settings.get("territory_file") or None,
+    }
+    for key, value in aliases.items():
+        if key in params:
+            kwargs[key] = value
+    return run_search(**kwargs)
+
+
+class SearchWorker(QObject):
+    progress = Signal(str, object)
+    succeeded = Signal(object)
+    failed = Signal(str)
+    finished = Signal()
+
+    def __init__(self, settings):
+        super().__init__()
+        self.settings = dict(settings)
+
+    @Slot()
+    def run(self):
+        try:
+            apply_backend_settings(self.settings)
+            result = call_search(self.settings, lambda event, **details: self.progress.emit(event, details))
+            self.succeeded.emit(result)
+        except Exception as exc:
+            self.failed.emit(f"{exc}\n\n{traceback.format_exc()}")
+        finally:
+            self.finished.emit()
+
+
+class DownloadWorker(QObject):
+    succeeded = Signal(str)
+    failed = Signal(str)
+    finished = Signal()
+
+    def __init__(self, products, selected, geometry, settings):
+        super().__init__()
+        self.products = products
+        self.selected = selected
+        self.geometry = geometry
+        self.settings = dict(settings)
+
+    @Slot()
+    def run(self):
+        try:
+            apply_backend_settings(self.settings)
+            plan = prepare_date_download(self.products, self.selected, self.geometry)
+            save_date_metadata(plan)
+            outcome = start_date_download(plan)
+            # Kai senas servisas grąžina aiškų False, apie tai nepranešame kaip apie sėkmę.
+            if outcome is False:
+                raise RuntimeError("Atsisiuntimo servisas nurodė, kad atsisiuntimas nepavyko.")
+            self.succeeded.emit(f"Datos {plan.get('date', self.selected.get('date', '—'))} atsisiuntimo funkcija baigė darbą.")
+        except Exception as exc:
+            self.failed.emit(f"{exc}\n\n{traceback.format_exc()}")
+        finally:
+            self.finished.emit()
+
+
+class MainWindowController:
+    def __init__(self, window):
+        self.window = window
+        self.search_thread = self.search_worker = None
+        self.download_thread = self.download_worker = None
+        self.search_thread = self.search_worker = None
+        self.last_search = None
+        self.results = []
+        self._settings = self.load_settings()
+
+        self.pages = self.find(QStackedWidget, "pages")
+        self.btn_nav_search = self.find(QPushButton, "btnNavSearch")
+        self.btn_nav_data = self.find(QPushButton, "btnNavData")
+        self.btn_nav_settings = self.find(QPushButton, "btnNavSettings")
+        self.btn_search = self.find(QPushButton, "btnSearch")
+        self.btn_download = self.find(QPushButton, "btnDownloadSelected")
+        self.btn_refresh_data = self.find(QPushButton, "btnRefreshData")
+        self.btn_open_data_folder = self.find(QPushButton, "btnOpenDataFolder")
+        self.btn_browse_data_dir = self.find(QPushButton, "btnBrowseDataDirectory")
+        self.btn_browse_territory = self.find(QPushButton, "btnBrowseTerritoryFile")
+        self.btn_clear_territory = self.find(QPushButton, "btnClearTerritoryFile")
+        self.btn_process = self.find(QPushButton, "btnProcessSelected")
+        self.edit_data_dir = self.find(QLineEdit, "editDataDirectory")
+        self.edit_territory = self.find(QLineEdit, "editTerritoryFile")
+        self.date_start = self.find(QDateEdit, "dateStart")
+        self.date_end = self.find(QDateEdit, "dateEnd")
+        self.spin_min_coverage = self.find(QSpinBox, "spinMinCoverage")
+        self.spin_max_cloud = self.find(QSpinBox, "spinMaxClouds")
+        self.progress = self.find(QProgressBar, "progressSearch")
+        self.lbl_product_count = self.find(QLabel, "lblProductCount")
+        self.lbl_search_date = self.find(QLabel, "lblSearchDate")
+        self.search_table = self.find(QTableWidget, "tableSearchResults")
+        self.data_table = self.find(QTableWidget, "tableLocalProducts")
+        self.combo_sort = self.find(QComboBox, "comboSortResults")
+        self.lbl_selected_count = self.find(QLabel, "lblSelectedCount")
+        self.cleanup_checkbox = self.find(QCheckBox, "chkCleanupTemp")
+
+        required = [self.pages, self.btn_nav_search, self.btn_nav_data, self.btn_nav_settings,
+                    self.btn_search, self.search_table, self.date_start, self.date_end]
+        if any(x is None for x in required):
+            raise RuntimeError("Nerasti būtini GUI elementai. Patikrink .ui failo objectName reikšmes.")
+
+        self.setup_defaults_and_settings()
+        self.btn_nav_search.clicked.connect(lambda: self.pages.setCurrentIndex(0))
+        self.btn_nav_data.clicked.connect(self.show_data_page)
+        self.btn_nav_settings.clicked.connect(self.show_settings_page)
+        self.btn_search.clicked.connect(self.start_search)
+        if self.btn_download:
+            self.btn_download.clicked.connect(self.download_selected)
+        if self.btn_refresh_data:
+            self.btn_refresh_data.clicked.connect(self.refresh_data)
+        if self.btn_open_data_folder:
+            self.btn_open_data_folder.clicked.connect(self.open_data_folder)
+        if self.btn_browse_data_dir:
+            self.btn_browse_data_dir.clicked.connect(self.choose_data_directory)
+        if self.btn_browse_territory:
+            self.btn_browse_territory.clicked.connect(self.choose_territory_file)
+        if self.btn_clear_territory:
+            self.btn_clear_territory.clicked.connect(self.clear_territory_file)
+        if self.combo_sort:
+            self.combo_sort.currentIndexChanged.connect(self.populate_search_table)
+        if self.search_table:
+            self.search_table.itemSelectionChanged.connect(self.update_selection_count)
+        if self.btn_process:
+            self.btn_process.clicked.connect(self.process_selected)
+        self.refresh_data()
+
+    def find(self, cls, name):
+        return self.window.findChild(cls, name)
+
+    def load_settings(self):
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def current_settings(self):
+        start = self.date_start.date().toString("yyyy-MM-dd")
+        end = self.date_end.date().toString("yyyy-MM-dd")
+        return {
+            "start_date": start,
+            "end_date": end,
+            "min_coverage": self.spin_min_coverage.value() if self.spin_min_coverage else int(getattr(config, "MIN_COVERAGE", 0)),
+            "max_cloud": self.spin_max_cloud.value() if self.spin_max_cloud else int(getattr(config, "MAX_CLOUD", getattr(config, "MAX_CLOUD_OVER_LT", 100))),
+            "data_directory": self.edit_data_dir.text().strip() if self.edit_data_dir else "",
+            "territory_file": self.edit_territory.text().strip() if self.edit_territory else "",
+            "cleanup_temp": self.cleanup_checkbox.isChecked() if self.cleanup_checkbox else True,
+        }
+
+    def save_settings(self):
+        self._settings = self.current_settings()
+        try:
+            SETTINGS_PATH.write_text(json.dumps(self._settings, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as exc:
+            self.set_status(f"Nepavyko išsaugoti nustatymų: {exc}")
+        apply_backend_settings(self._settings)
+
+    def setup_defaults_and_settings(self):
+        today = QDate.currentDate()
+        one_month_ago = today.addMonths(-1)
+        self.date_start.setCalendarPopup(True)
+        self.date_end.setCalendarPopup(True)
+        self.date_start.setDisplayFormat("yyyy-MM-dd")
+        self.date_end.setDisplayFormat("yyyy-MM-dd")
+        self.date_start.setDate(one_month_ago)
+        self.date_end.setDate(today)
+        self.date_start.setMaximumDate(today)
+        self.date_end.setMaximumDate(today)
+        if self.spin_min_coverage:
+            self.spin_min_coverage.setRange(0, 100)
+            self.spin_min_coverage.setValue(int(getattr(config, "MIN_COVERAGE", 0)))
+        if self.spin_max_cloud:
+            self.spin_max_cloud.setRange(0, 100)
+            self.spin_max_cloud.setValue(int(getattr(config, "MAX_CLOUD", getattr(config, "MAX_CLOUD_OVER_LT", 80))))
+        # Išsaugoti GUI nustatymai perrašo tik atitinkamus pradinius laukus.
+        s = self._settings
+        try:
+            if s.get("start_date"):
+                self.date_start.setDate(QDate.fromString(s["start_date"], "yyyy-MM-dd"))
+            if s.get("end_date"):
+                self.date_end.setDate(QDate.fromString(s["end_date"], "yyyy-MM-dd"))
+        except Exception:
+            pass
+        if self.spin_min_coverage and "min_coverage" in s:
+            self.spin_min_coverage.setValue(max(0, min(100, int(s["min_coverage"]))))
+        if self.spin_max_cloud and "max_cloud" in s:
+            self.spin_max_cloud.setValue(max(0, min(100, int(s["max_cloud"]))))
+        if self.edit_data_dir:
+            self.edit_data_dir.setText(str(s.get("data_directory") or getattr(config, "DOWNLOAD_BASE_DIR", "")))
+        if self.edit_territory:
+            self.edit_territory.setText(str(s.get("territory_file") or ""))
+        if self.cleanup_checkbox and "cleanup_temp" in s:
+            self.cleanup_checkbox.setChecked(bool(s["cleanup_temp"]))
+        self.date_start.dateChanged.connect(self.validate_dates)
+        self.date_end.dateChanged.connect(self.validate_dates)
+
+    def validate_dates(self, *_):
+        if self.date_start.date() > self.date_end.date():
+            self.btn_search.setEnabled(False)
+            self.set_status("Pradžios data negali būti vėlesnė už pabaigos datą.")
+        else:
+            self.btn_search.setEnabled(not (self.search_thread and self.search_thread.isRunning()))
+
+    def set_status(self, message):
+        status = self.window.statusBar()
+        if status:
+            status.showMessage(message)
+
+    def start_search(self):
+        if self.search_thread and self.search_thread.isRunning():
+            return
+        settings = self.current_settings()
+        if settings["start_date"] > settings["end_date"]:
+            QMessageBox.warning(self.window, "Datos neteisingos", "Pradžios data turi būti ankstesnė arba lygi pabaigos datai.")
+            return
+        territory = settings["territory_file"]
+        if territory and not Path(territory).is_file():
+            QMessageBox.warning(self.window, "Teritorijos failas", "Pasirinktas teritorijos failas neegzistuoja. Patikrink kelią nustatymuose.")
+            self.show_settings_page(highlight="territory")
+            return
+        self.save_settings()
+        self.btn_search.setEnabled(False)
+        self.progress.setValue(0)
+        self.lbl_product_count.setText("Rasta produktų: —")
+        self.lbl_search_date.setText("Tikrinama data: —")
+        self.search_table.setRowCount(0)
+        self.set_status(f"Vykdoma Sentinel-2 paieška: {settings['start_date']} – {settings['end_date']}…")
+
+        self.search_thread = QThread(self.window)
+        self.search_worker = SearchWorker(settings)
+        self.search_worker.moveToThread(self.search_thread)
+        self.search_thread.started.connect(self.search_worker.run)
+        self.search_worker.progress.connect(self.on_search_progress)
+        self.search_worker.succeeded.connect(self.on_search_success)
+        self.search_worker.failed.connect(self.on_worker_error)
+        self.search_worker.finished.connect(self.search_thread.quit)
+        self.search_thread.finished.connect(self.search_worker.deleteLater)
+        self.search_thread.finished.connect(self.on_search_finished)
+        self.search_thread.start()
+
+    @Slot(str, object)
+    def on_search_progress(self, event, details):
+        messages = {
+            "loading_aoi": "Įkeliama analizuojama teritorija…",
+            "searching_products": "Ieškoma Sentinel-2 produktų…",
+            "calculating_coverage": "Skaičiuojamas teritorijos padengimas…",
+            "authenticating": "Jungiamasi prie Copernicus…",
+            "preparing_geometry": "Paruošiama teritorijos geometrija…",
+            "search_complete": "Paieška baigta.",
+        }
+        self.set_status(messages.get(event, event.replace("_", " ").capitalize()))
+        if event == "products_found":
+            self.lbl_product_count.setText(f"Rasta produktų: {details.get('count', 0)}")
+            self.progress.setValue(15)
+        elif event == "coverage_calculated":
+            self.progress.setValue(30)
+        elif event == "checking_clouds":
+            total = max(1, int(details.get("total", 1)))
+            index = int(details.get("index", 0))
+            self.lbl_search_date.setText(f"Tikrinama data: {details.get('date', '—')} ({index}/{total})")
+            self.progress.setValue(min(95, 30 + int(65 * index / total)))
+        elif event == "clouds_calculated":
+            self.lbl_search_date.setText(f"Tikrinama data: {details.get('date', '—')} · debesuotumas {details.get('cloud', 0):.1f}%")
+
+    @Slot(object)
+    def on_search_success(self, result):
+        self.last_search = result
+        min_cov = self.spin_min_coverage.value() if self.spin_min_coverage else 0
+        max_cloud = self.spin_max_cloud.value() if self.spin_max_cloud else 100
+        raw_results = list(result.get("results", []) or [])
+        # Papildomas filtravimas GUI pusėje, jei senasis search_service ignoruoja GUI filtrus.
+        self.results = [r for r in raw_results
+                        if float(r.get("coverage", 0) or 0) >= min_cov
+                        and float(r.get("cloud", 0) or 0) <= max_cloud]
+        self.populate_search_table()
+        self.progress.setValue(100)
+        if not self.results:
+            QMessageBox.information(self.window, "Paieška baigta", "Pagal pasirinktą laikotarpį ir filtrus tinkamų datų nerasta.")
+        self.set_status(f"Paieška baigta. Tinkamų datų: {len(self.results)} iš {len(raw_results)}.")
+
+    @Slot(str)
+    def on_worker_error(self, message):
+        self.set_status("Operacija nepavyko.")
+        QMessageBox.critical(self.window, "Klaida", message)
+
+    @Slot()
+    def on_search_finished(self):
+        if self.search_thread:
+            self.search_thread.deleteLater()
+        self.search_thread = None
+        self.search_worker = None
+        self.btn_search.setEnabled(self.date_start.date() <= self.date_end.date())
+
+    def populate_search_table(self, *_):
+        table = self.search_table
+        if table is None:
+            return
+        rows = list(self.results)
+        sort_index = self.combo_sort.currentIndex() if self.combo_sort else 0
+        if sort_index == 0:
+            rows.sort(key=lambda r: float(r.get("cloud", 0) or 0))
+        elif sort_index == 1:
+            rows.sort(key=lambda r: float(r.get("cloud", 0) or 0), reverse=True)
+        elif sort_index == 2:
+            rows.sort(key=lambda r: float(r.get("coverage", 0) or 0))
+        elif sort_index == 3:
+            rows.sort(key=lambda r: float(r.get("coverage", 0) or 0), reverse=True)
+        elif sort_index == 4:
+            rows.sort(key=lambda r: str(r.get("date", "")), reverse=True)
+        else:
+            rows.sort(key=lambda r: str(r.get("date", "")))
+        # Esminis Qt repaint pataisymas: sustabdomas lentelės piešimas ir signalai
+        # iki kol visi įrašai sukelti. Tai apsaugo nuo recursive repaint įspėjimų.
+        table.setUpdatesEnabled(False)
+        table.setSortingEnabled(False)
+        blocker = QSignalBlocker(table)
+        try:
+            table.clearSelection()
+            table.setRowCount(len(rows))
+            for i, item in enumerate(rows):
+                product_count = item.get("products", "—")
+                if isinstance(product_count, (list, tuple, set)):
+                    product_count = len(product_count)
+                values = [str(i + 1), str(item.get("date", "")),
+                          f"{float(item.get('coverage', 0) or 0):.2f}",
+                          f"{float(item.get('cloud', 0) or 0):.2f}", str(product_count)]
+                for j, value in enumerate(values):
+                    table.setItem(i, j, QTableWidgetItem(value))
+        finally:
+            del blocker
+            table.setSortingEnabled(False)
+            table.setUpdatesEnabled(True)
+            table.viewport().update()
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.update_selection_count()
+
+    def update_selection_count(self):
+        selected_rows = len({idx.row() for idx in self.search_table.selectionModel().selectedRows()}) if self.search_table else 0
+        if self.lbl_selected_count:
+            self.lbl_selected_count.setText(f"Pasirinkta: {selected_rows}")
+
+    def require_download_directory(self):
+        path = self.edit_data_dir.text().strip() if self.edit_data_dir else ""
+        if path:
+            try:
+                Path(path).mkdir(parents=True, exist_ok=True)
+                if not Path(path).is_dir():
+                    raise OSError("Nurodytas kelias nėra katalogas.")
+                return True
+            except OSError as exc:
+                QMessageBox.warning(self.window, "Saugojimo katalogas", f"Nepavyko naudoti katalogo:\n{path}\n\n{exc}")
+        answer = QMessageBox.question(
+            self.window, "Nenurodytas saugojimo katalogas",
+            "Prieš atsisiunčiant reikia pasirinkti, kur saugoti Sentinel-2 duomenis.\n\nAtidaryti nustatymus ir pažymėti saugojimo katalogo lauką?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.show_settings_page(highlight="directory")
+        return False
+
+    def download_selected(self):
+        if not self.last_search or not self.results:
+            QMessageBox.information(self.window, "Atsisiuntimas", "Pirmiausia atlik paiešką ir pasirink rezultatų lentelės eilutę.")
+            return
+        if not self.require_download_directory():
+            return
+        selected_rows = self.search_table.selectionModel().selectedRows()
+        if len(selected_rows) != 1:
+            QMessageBox.information(self.window, "Atsisiuntimas", "Pasirink vieną datą rezultatų lentelėje.")
+            return
+        row = selected_rows[0].row()
+        date_text = self.search_table.item(row, 1).text()
+        selected = next((r for r in self.results if str(r.get("date", "")) == date_text), None)
+        if selected is None:
+            QMessageBox.warning(self.window, "Atsisiuntimas", "Nepavyko rasti pasirinktos datos duomenų.")
+            return
+        answer = QMessageBox.question(self.window, "Patvirtinti atsisiuntimą",
+            f"Paruošti ir atsisiųsti Sentinel-2 produktus datai {date_text}?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.save_settings()
+        self.btn_download.setEnabled(False)
+        self.set_status(f"Ruošiamas {date_text} atsisiuntimas…")
+        self.download_thread = QThread(self.window)
+        self.download_worker = DownloadWorker(self.last_search["products"], selected, self.last_search["geometry"], self.current_settings())
+        self.download_worker.moveToThread(self.download_thread)
+        self.download_thread.started.connect(self.download_worker.run)
+        self.download_worker.succeeded.connect(self.on_download_success)
+        self.download_worker.failed.connect(self.on_worker_error)
+        self.download_worker.finished.connect(self.download_thread.quit)
+        self.download_thread.finished.connect(self.download_worker.deleteLater)
+        self.download_thread.finished.connect(self.on_download_finished)
+        self.download_thread.start()
+
+    @Slot(str)
+    def on_download_success(self, message):
+        self.set_status(message)
+        QMessageBox.information(self.window, "Atsisiuntimas", message)
+        self.refresh_data()
+
+    @Slot()
+    def on_download_finished(self):
+        if self.download_thread:
+            self.download_thread.deleteLater()
+        self.download_thread = None
+        self.download_worker = None
+        if self.btn_download:
+            self.btn_download.setEnabled(True)
+
+    def show_data_page(self):
+        self.pages.setCurrentIndex(1)
+        self.refresh_data()
+
+    def refresh_data(self):
+        try:
+            dates = get_downloaded_dates()
+        except Exception as exc:
+            self.set_status(f"Nepavyko nuskaityti vietinių duomenų: {exc}")
+            return
+        if not self.data_table:
+            return
+        table = self.data_table
+        table.setUpdatesEnabled(False)
+        try:
+            table.setRowCount(len(dates))
+            product_count = processed_count = 0
+            for row, item in enumerate(dates):
+                count = int(item.get("selected_products", 0) or 0)
+                product_count += count
+                processed_count += int(item.get("processed_count", 0) or 0)
+                status = "Apdorota" if item.get("process_complete") else ("Atsisiųsta" if item.get("download_complete") else "Nepilna")
+                values = [str(row + 1), str(item.get("date", "")), str(count), status, str(item.get("directory", item.get("path", "—")))]
+                for col, value in enumerate(values):
+                    table.setItem(row, col, QTableWidgetItem(value))
+        finally:
+            table.setUpdatesEnabled(True)
+            table.viewport().update()
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for name, value in (("lblDataProductCount", product_count), ("lblDataProcessedCount", processed_count)):
+            label = self.find(QLabel, name)
+            if label:
+                label.setText(str(value))
+        label = self.find(QLabel, "lblDataDiskUsage")
+        if label:
+            try:
+                root = Path(self.edit_data_dir.text().strip()) if self.edit_data_dir and self.edit_data_dir.text().strip() else Path(getattr(config, "DOWNLOAD_BASE_DIR", ""))
+                size = sum(p.stat().st_size for p in root.rglob("*") if p.is_file()) if root.exists() else 0
+                label.setText(self.format_bytes(size))
+            except (OSError, PermissionError):
+                label.setText("—")
+
+    @staticmethod
+    def format_bytes(value):
+        amount = float(value)
+        for unit in ("B", "KB", "MB", "GB", "TB"):
+            if amount < 1024 or unit == "TB":
+                return f"{amount:.1f} {unit}"
+            amount /= 1024
+
+    def choose_data_directory(self):
+        current = self.edit_data_dir.text().strip() if self.edit_data_dir else ""
+        folder = QFileDialog.getExistingDirectory(self.window, "Pasirinkti duomenų katalogą", current or str(Path.home()))
+        if folder and self.edit_data_dir:
+            self.edit_data_dir.setText(folder)
+            self.save_settings()
+            self.clear_highlight(self.edit_data_dir)
+            self.set_status(f"Duomenų katalogas nustatytas: {folder}")
+
+    def choose_territory_file(self):
+        path, _ = QFileDialog.getOpenFileName(self.window, "Pasirinkti teritorijos failą", "",
+            "Vektoriniai failai (*.gpkg *.geojson *.json *.shp);;Visi failai (*.*)")
+        if path and self.edit_territory:
+            self.edit_territory.setText(path)
+            self.save_settings()
+            self.clear_highlight(self.edit_territory)
+            self.set_status("Teritorijos failas pasirinktas. Jis bus perduotas esamiems AOI nustatymams.")
+
+    def clear_territory_file(self):
+        if self.edit_territory:
+            self.edit_territory.clear()
+            self.save_settings()
+            self.set_status("Naudojamas numatytasis teritorijos failas iš config.py.")
+
+    @staticmethod
+    def clear_highlight(widget):
+        if widget:
+            widget.setStyleSheet("")
+
+    def show_settings_page(self, highlight=None):
+        self.pages.setCurrentIndex(2)
+        target = self.edit_data_dir if highlight == "directory" else self.edit_territory if highlight == "territory" else None
+        if target:
+            target.setStyleSheet("QLineEdit { border: 2px solid #e0a020; background: #fff8e6; }")
+            target.setFocus()
+            target.selectAll()
+            self.set_status("Užpildyk pažymėtą lauką ir pasirink saugojimo katalogą." if highlight == "directory" else "Patikrink pažymėtą teritorijos failą.")
+
+    def open_data_folder(self):
+        path = self.edit_data_dir.text().strip() if self.edit_data_dir and self.edit_data_dir.text().strip() else str(getattr(config, "DOWNLOAD_BASE_DIR", ""))
+        if path and Path(path).exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).resolve())))
+        else:
+            QMessageBox.warning(self.window, "Katalogas nerastas", f"Nerastas katalogas:\n{path or '(nenustatytas)'}")
+            self.show_settings_page(highlight="directory")
+
+    def process_selected(self):
+        # Processing serviso parašas priklauso nuo konkrečios projekto versijos.
+        # Čia neapsimetame, kad procesas atliktas, jei nėra žinomo saugaus API.
+        selected = self.data_table.selectionModel().selectedRows() if self.data_table else []
+        if len(selected) != 1:
+            QMessageBox.information(self.window, "Apdorojimas", "Pasirink vieną atsisiųstą datą lentelėje.")
+            return
+        date_text = self.data_table.item(selected[0].row(), 1).text()
+        try:
+            import qgis_runner
+            fn = getattr(qgis_runner, "run_qgis_processing", None)
+            if not callable(fn):
+                raise RuntimeError("qgis_runner.run_qgis_processing funkcija nerasta.")
+            params = inspect.signature(fn).parameters
+            if len(params) == 0:
+                fn()
+            elif "date" in params:
+                fn(date=date_text)
+            else:
+                fn(date_text)
+            QMessageBox.information(self.window, "Apdorojimas", f"Apdorojimo funkcija baigė darbą datai {date_text}. Patikrink rezultatų būseną.")
+            self.refresh_data()
+        except Exception as exc:
+            QMessageBox.critical(self.window, "Apdorojimo klaida", f"Nepavyko paleisti apdorojimo:\n{exc}\n\n{traceback.format_exc()}")
+
+
+def load_window():
+    candidates = [BASE_DIR / "gui" / "main_window.ui", BASE_DIR / "main_window.ui",
+                  BASE_DIR / "gui" / "main_window_responsive.ui", BASE_DIR / "main_window_responsive.ui"]
+    ui_path = next((p for p in candidates if p.is_file()), None)
+    if ui_path is None:
+        raise FileNotFoundError("Nerastas .ui failas. Įdėk jį į gui/main_window.ui arba šalia gui_app.py.")
+    ui_file = QFile(str(ui_path))
+    if not ui_file.open(QFile.OpenModeFlag.ReadOnly):
+        raise RuntimeError(f"Nepavyko atidaryti GUI failo: {ui_path}")
+    loader = QUiLoader()
+    window = loader.load(ui_file)
+    ui_file.close()
+    if window is None:
+        raise RuntimeError(loader.errorString())
+    return window
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("Sentinel-2 LT")
+    try:
+        window = load_window()
+        controller = MainWindowController(window)
+        window._controller = controller
+        window.show()
+        return app.exec()
+    except Exception as exc:
+        QMessageBox.critical(None, "Sentinel-2 LT paleidimo klaida", str(exc))
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(main())

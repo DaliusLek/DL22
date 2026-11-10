@@ -27,219 +27,342 @@ from qgis_runner import run_qgis_processing, run_qgis_validation
 from excel_export import export_dates_to_excel
 from cleanup import cleanup_menu
 from settings_menu import show_settings_menu
+from search_service import run_search
+from download_service import (
+    prepare_date_download,
+    start_date_download,
+    save_date_metadata
+)
+
+
+
+def show_search_progress(event, **details):
+
+    if event == "loading_aoi":
+        print("\nĮkeliama Lietuvos teritorija...")
+
+    elif event == "searching_products":
+        print("\nIeškoma Sentinel-2 produktų...")
+
+    elif event == "products_found":
+        print(f"Rasta produktų: {details['count']}")
+
+    elif event == "calculating_coverage":
+        print("\nSkaičiuojamas Lietuvos padengimas...")
+
+    elif event == "coverage_calculated":
+        print(
+            f"Rasta {details['count']} datų "
+            f"su bent {config.MIN_COVERAGE}% padengimu."
+        )
+
+    elif event == "authenticating":
+        print("\nGaunamas Copernicus API tokenas...")
+
+    elif event == "preparing_geometry":
+        print("Paruošiama Lietuvos geometrija...")
+
+    elif event == "checking_clouds":
+        date = details["date"]
+        index = details["index"]
+        total = details["total"]
+
+        if details["retry"] and index == 1:
+            print("\nKARTOJAMOS NEPAVYKUSIOS DATOS")
+
+        print(f"[{index}/{total}] {date}...")
+
+    elif event == "clouds_calculated":
+        print(
+            f"  Debesuotumas: {details['cloud']:.2f}%"
+        )
+
+    elif event == "clouds_failed":
+        print(
+            f"  Nepavyko {details['date']}: "
+            f"{details['error']}"
+        )
+
+    elif event == "search_complete":
+        print(
+            f"\nTinkamų datų: {details['count']} "
+            f"(coverage >= {config.MIN_COVERAGE}% ir "
+            f"cloud <= {config.MAX_CLOUD_OVER_LT}%)"
+        )
+
+        if details["failed_count"]:
+            print(
+                f"Nepavyko patikrinti datų: "
+                f"{details['failed_count']}"
+            )
+
 
 
 def search_data():
 
-    geometry = load_aoi()
-    bbox = get_bbox(geometry)
+    # geometry = load_aoi()
+    # bbox = get_bbox(geometry)
 
+    # print()
+    # print("==============================================")
+    # print("SENTINEL-2 DUOMENŲ PAIEŠKA")
+    # print("==============================================")
+
+    # print()
+    # print("Ieškoma Sentinel-2 produktų...")
+
+    # try:
+    #     products = search_products(bbox)
+
+    # except CopernicusSearchError as error:
+    #     print()
+    #     print("==============================================")
+    #     print("COPERNICUS PAIEŠKOS KLAIDA")
+    #     print("==============================================")
+    #     print(f"Klaida: {error}")
+    #     print()
+    #     print("Patikrink interneto ryšį arba bandyk vėliau.")
+    #     print("Grįžtama į pagrindinį meniu...")
+    #     return
+
+    # print(f"Rasta produktų: {len(products)}")
+
+    # if not products:
+    #     print()
+    #     print("Pasirinktu laikotarpiu produktų nerasta.")
+    #     return
+
+    # print()
+    # print("Skaičiuojamas Lietuvos padengimas...")
+
+    # results = calculate_coverage(
+    #     products,
+    #     geometry
+    # )
+
+    # coverage_candidates = [
+    #     result
+    #     for result in results
+    #     if result["coverage"] >= config.MIN_COVERAGE
+    # ]
+
+    # print(
+    #     f"Rasta {len(coverage_candidates)} datų "
+    #     f"su bent {config.MIN_COVERAGE}% padengimu."
+    # )
+
+    # if not coverage_candidates:
+    #     print()
+    #     print("Nerasta datų su pakankamu padengimu.")
+    #     return
+
+    # print()
+    # print("Gaunamas Copernicus API tokenas...")
+
+    # try:
+    #     token = get_access_token()
+
+    # except Exception as error:
+    #     print()
+    #     print("Nepavyko gauti Copernicus API tokeno.")
+    #     print(f"Klaida: {error}")
+    #     print()
+    #     print("Patikrink prisijungimo duomenis arba bandyk vėliau.")
+    #     return
+
+    # print("Paruošiama Lietuvos geometrija...")
+
+    # geometry_3035 = prepare_geometry(
+    #     geometry
+    # )
+
+    # print()
+    # print("Skaičiuojamas debesuotumas...")
+
+    # final_results = []
+    # failed_dates = []
+
+    # for index, result in enumerate(
+    #     coverage_candidates,
+    #     start=1
+    # ):
+
+    #     date = result["date"]
+
+    #     print(
+    #         f"[{index}/{len(coverage_candidates)}] "
+    #         f"{date}..."
+    #     )
+
+    #     try:
+
+    #         cloud = calculate_cloud_percentage(
+    #             date,
+    #             geometry_3035,
+    #             token
+    #         )
+
+    #         result["cloud"] = cloud
+
+    #         print(
+    #             f"  Debesuotumas: {cloud:.2f}%"
+    #         )
+
+    #         if cloud <= config.MAX_CLOUD_OVER_LT:
+    #             final_results.append(result)
+
+    #     except CloudAuthenticationError as error:
+    #         print()
+    #         print(f"Autentifikacijos klaida: {error}")
+    #         print("Debesuotumo tikrinimas nutrauktas.")
+    #         return
+
+    #     except Exception as error:
+
+    #         print(
+    #             f"  Nepavyko {date}: "
+    #             f"{error}"
+    #         )
+
+    #         failed_dates.append(result)
+
+    # if failed_dates:
+
+    #     print()
+    #     print("==============================================")
+    #     print("KARTOJAMOS NEPAVYKUSIOS DATOS")
+    #     print("==============================================")
+
+    #     print(
+    #         f"Nepavyko iš pirmo karto: "
+    #         f"{len(failed_dates)}"
+    #     )
+
+    #     still_failed = []
+
+    #     for index, result in enumerate(
+    #         failed_dates,
+    #         start=1
+    #     ):
+
+    #         date = result["date"]
+
+    #         print(
+    #             f"[{index}/{len(failed_dates)}] "
+    #             f"{date}..."
+    #         )
+
+    #         try:
+
+    #             cloud = calculate_cloud_percentage(
+    #                 date,
+    #                 geometry_3035,
+    #                 token
+    #             )
+
+    #             result["cloud"] = cloud
+
+    #             print(
+    #                 f"  Debesuotumas: {cloud:.2f}%"
+    #             )
+
+    #             if cloud <= config.MAX_CLOUD_OVER_LT:
+    #                 final_results.append(result)
+
+    #         except CloudAuthenticationError as error:
+    #             print()
+    #             print(f"Autentifikacijos klaida: {error}")
+    #             print("Debesuotumo tikrinimas nutrauktas.")
+    #             return
+
+    #         except Exception as error:
+
+    #             print(
+    #                 f"  VIS DAR NEPAVYKO {date}: "
+    #                 f"{error}"
+    #             )
+
+    #             still_failed.append(result)
+
+    #     failed_dates = still_failed
+
+
+    # print()
+    # print(
+    #     f"Tinkamų datų: {len(final_results)} "
+    #     f"(coverage >= {config.MIN_COVERAGE}% ir "
+    #     f"cloud <= {config.MAX_CLOUD_OVER_LT}%)"
+    # )
+
+    # if failed_dates:
+
+    #     print()
+    #     print(
+    #         "Nepavyko gauti debesuotumo "
+    #         "šioms datoms:"
+    #     )
+
+    #     for result in failed_dates:
+    #         print(
+    #             f"  - {result['date']}"
+    #         )
+
+    # if not final_results:
+
+    #     print()
+
+    #     if failed_dates:
+    #         print(
+    #             "Tinkamų datų nepatvirtinta. "
+    #             "Kai kurių datų debesuotumo "
+    #             "nepavyko patikrinti dėl klaidų."
+    #         )
+    #     else:
+    #         print(
+    #             "Nėra tinkamų datų pagal "
+    #             "nustatytus kriterijus."
+    #         )
+
+    #     return
+
+
+    
     print()
     print("==============================================")
     print("SENTINEL-2 DUOMENŲ PAIEŠKA")
     print("==============================================")
 
-    print()
-    print("Ieškoma Sentinel-2 produktų...")
-
     try:
-        products = search_products(bbox)
-
-    except CopernicusSearchError as error:
-        print()
-        print("==============================================")
-        print("COPERNICUS PAIEŠKOS KLAIDA")
-        print("==============================================")
-        print(f"Klaida: {error}")
-        print()
-        print("Patikrink interneto ryšį arba bandyk vėliau.")
-        print("Grįžtama į pagrindinį meniu...")
-        return
-
-    print(f"Rasta produktų: {len(products)}")
-
-    if not products:
-        print()
-        print("Pasirinktu laikotarpiu produktų nerasta.")
-        return
-
-    print()
-    print("Skaičiuojamas Lietuvos padengimas...")
-
-    results = calculate_coverage(
-        products,
-        geometry
-    )
-
-    coverage_candidates = [
-        result
-        for result in results
-        if result["coverage"] >= config.MIN_COVERAGE
-    ]
-
-    print(
-        f"Rasta {len(coverage_candidates)} datų "
-        f"su bent {config.MIN_COVERAGE}% padengimu."
-    )
-
-    if not coverage_candidates:
-        print()
-        print("Nerasta datų su pakankamu padengimu.")
-        return
-
-    print()
-    print("Gaunamas Copernicus API tokenas...")
-
-    try:
-        token = get_access_token()
+        search_result = run_search(
+            progress=show_search_progress
+        )
 
     except Exception as error:
         print()
-        print("Nepavyko gauti Copernicus API tokeno.")
+        print("==============================================")
+        print("PAIEŠKOS KLAIDA")
+        print("==============================================")
         print(f"Klaida: {error}")
-        print()
-        print("Patikrink prisijungimo duomenis arba bandyk vėliau.")
+        print("Grįžtama į pagrindinį meniu...")
         return
 
-    print("Paruošiama Lietuvos geometrija...")
+    geometry = search_result["geometry"]
+    products = search_result["products"]
+    final_results = search_result["results"]
+    failed_dates = search_result["failed_dates"]
 
-    geometry_3035 = prepare_geometry(
-        geometry
-    )
-
-    print()
-    print("Skaičiuojamas debesuotumas...")
-
-    final_results = []
-    failed_dates = []
-
-    for index, result in enumerate(
-        coverage_candidates,
-        start=1
-    ):
-
-        date = result["date"]
-
-        print(
-            f"[{index}/{len(coverage_candidates)}] "
-            f"{date}..."
-        )
-
-        try:
-
-            cloud = calculate_cloud_percentage(
-                date,
-                geometry_3035,
-                token
-            )
-
-            result["cloud"] = cloud
-
-            print(
-                f"  Debesuotumas: {cloud:.2f}%"
-            )
-
-            if cloud <= config.MAX_CLOUD_OVER_LT:
-                final_results.append(result)
-
-        except CloudAuthenticationError as error:
-            print()
-            print(f"Autentifikacijos klaida: {error}")
-            print("Debesuotumo tikrinimas nutrauktas.")
-            return
-
-        except Exception as error:
-
-            print(
-                f"  Nepavyko {date}: "
-                f"{error}"
-            )
-
-            failed_dates.append(result)
+    if not products:
+        print("\nPasirinktu laikotarpiu produktų nerasta.")
+        return
 
     if failed_dates:
-
         print()
-        print("==============================================")
-        print("KARTOJAMOS NEPAVYKUSIOS DATOS")
-        print("==============================================")
-
-        print(
-            f"Nepavyko iš pirmo karto: "
-            f"{len(failed_dates)}"
-        )
-
-        still_failed = []
-
-        for index, result in enumerate(
-            failed_dates,
-            start=1
-        ):
-
-            date = result["date"]
-
-            print(
-                f"[{index}/{len(failed_dates)}] "
-                f"{date}..."
-            )
-
-            try:
-
-                cloud = calculate_cloud_percentage(
-                    date,
-                    geometry_3035,
-                    token
-                )
-
-                result["cloud"] = cloud
-
-                print(
-                    f"  Debesuotumas: {cloud:.2f}%"
-                )
-
-                if cloud <= config.MAX_CLOUD_OVER_LT:
-                    final_results.append(result)
-
-            except CloudAuthenticationError as error:
-                print()
-                print(f"Autentifikacijos klaida: {error}")
-                print("Debesuotumo tikrinimas nutrauktas.")
-                return
-
-            except Exception as error:
-
-                print(
-                    f"  VIS DAR NEPAVYKO {date}: "
-                    f"{error}"
-                )
-
-                still_failed.append(result)
-
-        failed_dates = still_failed
-
-
-    print()
-    print(
-        f"Tinkamų datų: {len(final_results)} "
-        f"(coverage >= {config.MIN_COVERAGE}% ir "
-        f"cloud <= {config.MAX_CLOUD_OVER_LT}%)"
-    )
-
-    if failed_dates:
-
-        print()
-        print(
-            "Nepavyko gauti debesuotumo "
-            "šioms datoms:"
-        )
+        print("Nepavyko gauti debesuotumo šioms datoms:")
 
         for result in failed_dates:
-            print(
-                f"  - {result['date']}"
-            )
+            print(f"  - {result['date']}")
 
     if not final_results:
-
         print()
 
         if failed_dates:
@@ -255,6 +378,7 @@ def search_data():
             )
 
         return
+
 
     print()
     print("Kaip rūšiuoti?")
@@ -395,65 +519,107 @@ def search_data():
     )
     print("-----------------------------------")
 
-    analyse_products(
-        products,
-        selected_date,
-        geometry
-    )
+    # analyse_products(
+    #     products,
+    #     selected_date,
+    #     geometry
+    # )
 
-    analyse_acquisitions(
-        products,
-        selected_date,
-        geometry
-    )
+    # analyse_acquisitions(
+    #     products,
+    #     selected_date,
+    #     geometry
+    # )
 
-    selected_products = select_minimal_products(
-        products,
-        selected_date,
-        geometry
-    )
+    # selected_products = select_minimal_products(
+    #     products,
+    #     selected_date,
+    #     geometry
+    # )
 
-    save_metadata(
-        selected,
-        selected_products
-    )
+    # save_metadata(
+    #     selected,
+    #     selected_products
+    # )
 
 
-    downloads = prepare_downloads(
-        selected_products
-    )
+    # downloads = prepare_downloads(
+    #     selected_products
+    # )
 
-    print_download_plan(
-        downloads,
-        selected_date
-    )
+    # print_download_plan(
+    #     downloads,
+    #     selected_date
+    # )
+
+    # if confirm_download():
+
+    #     print()
+    #     print(
+    #         "Gaunamas download tokenas..."
+    #     )
+
+    #     download_token = get_download_token()
+
+    #     download_products(
+    #         downloads,
+    #         selected_date,
+    #         download_token
+    #     )
+
+    # else:
+
+    #     print()
+    #     print(
+    #         "Atsisiuntimas atšauktas."
+    #     )
+
+    # print()
+    # print(
+    #     "Grįžtama į pagrindinį meniu..."
+    # )
+
+    
+    try:
+        download_plan = prepare_date_download(
+            products,
+            selected,
+            geometry,
+        )
+
+        print_download_plan(
+            download_plan["downloads"],
+            selected_date,
+        )
+
+    except Exception as error:
+        print()
+        print("Nepavyko paruošti atsisiuntimo.")
+        print(f"Klaida: {error}")
+        return
 
     if confirm_download():
 
-        print()
-        print(
-            "Gaunamas download tokenas..."
-        )
+        try:
+            save_date_metadata(download_plan)
 
-        download_token = get_download_token()
+            print()
+            print("Gaunamas download tokenas...")
 
-        download_products(
-            downloads,
-            selected_date,
-            download_token
-        )
+            start_date_download(download_plan)
+
+        except Exception as error:
+            print()
+            print("Atsisiuntimo metu įvyko klaida.")
+            print(f"Klaida: {error}")
 
     else:
-
         print()
-        print(
-            "Atsisiuntimas atšauktas."
-        )
+        print("Atsisiuntimas atšauktas.")
 
     print()
-    print(
-        "Grįžtama į pagrindinį meniu..."
-    )
+    print("Grįžtama į pagrindinį meniu...")
+
 
 
 def show_downloaded_data():

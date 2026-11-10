@@ -29,7 +29,7 @@ QGIS_PYTHON_PATH = os.path.join(
 )
 
 
-def run_qgis_processing(date):
+def run_qgis_processing(date, data_dir=None):
 
     if not os.path.exists(QGIS_PYTHON):
 
@@ -75,6 +75,9 @@ def run_qgis_processing(date):
     
 
     env = os.environ.copy()
+
+    if data_dir:
+        env["SENTINEL_DOWNLOAD_BASE_DIR"] = os.path.abspath(data_dir)
 
     env["PYTHONHOME"] = PYTHON_HOME
     env["QGIS_PREFIX_PATH"] = QGIS_PREFIX
@@ -209,7 +212,7 @@ def run_qgis_processing(date):
 
         return False
 
-def run_qgis_validation(date):
+def run_qgis_validation(date, data_dir=None):
 
     if not os.path.exists(QGIS_PYTHON):
         print("KLAIDA: QGIS Python nerastas.")
@@ -225,6 +228,9 @@ def run_qgis_validation(date):
     )
 
     env = os.environ.copy()
+
+    if data_dir:
+        env["SENTINEL_DOWNLOAD_BASE_DIR"] = os.path.abspath(data_dir)
 
     env["PYTHONHOME"] = PYTHON_HOME
     env["QGIS_PREFIX_PATH"] = QGIS_PREFIX
