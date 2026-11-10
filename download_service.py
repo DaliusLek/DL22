@@ -5,7 +5,7 @@ from product_selection import (
     select_minimal_products,
 )
 
-from download import prepare_downloads, download_products
+from download import prepare_downloads, download_products, DownloadControl
 from metadata import save_metadata
 from auth import get_download_token
 
@@ -73,6 +73,7 @@ def start_date_download(
     username=None,
     password=None,
     progress_callback=None,
+    cancel_control=None,
 ):
     from auth import get_download_token
     from download import download_products
@@ -96,6 +97,7 @@ def start_date_download(
         selected_date,
         token,
         progress_callback=progress_callback,
+        cancel_control=cancel_control,
     )
 
 

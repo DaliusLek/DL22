@@ -27,6 +27,7 @@ from search_service import run_search
 from download_service import prepare_date_download, start_date_download, save_date_metadata
 from local_data import get_downloaded_dates
 import config
+from download import DownloadControl
 
 BASE_DIR = Path(__file__).resolve().parent
 SETTINGS_PATH = BASE_DIR / ".sentinel_gui_settings.json"
@@ -130,6 +131,7 @@ class LoginDialog(QDialog):
 
 
 class DownloadProgressDialog(QDialog):
+    stop_requested = Signal()
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Sentinel-2 atsisiuntimas")
@@ -150,44 +152,125 @@ class DownloadProgressDialog(QDialog):
         layout.addWidget(QLabel("Proceso eiga:"))
         layout.addWidget(self.log)
 
+        self.stop_button = QPushButton("Sustabdyti atsisiuntimą")
+        self.stop_button.clicked.connect(self.stop_requested.emit)
+        layout.addWidget(self.stop_button)
+
         self.close_button = QPushButton("Uždaryti")
         self.close_button.setEnabled(False)
         self.close_button.clicked.connect(self.accept)
         layout.addWidget(self.close_button)
 
+    # @Slot(str, object)
+    # def add_event(self, message, details):
+    #     self.log.appendPlainText(message)
+    #     event = details.get("event", "")
+
+    #     if event == "progress":
+    #         percent = details.get("percent")
+    #         if percent is not None:
+    #             self.progress.setValue(int(percent))
+
+    #         product = details.get("product", "")
+    #         self.status_label.setText(
+    #             f"Siunčiama: {product}"
+    #         )
+
+    #     elif event == "product_complete":
+    #         self.progress.setValue(100)
+    #         self.status_label.setText(
+    #             f"Baigta: {details.get('product', '')}"
+    #         )
+
+    #     elif event == "product_start":
+    #         self.progress.setValue(0)
+    #         self.status_label.setText(
+    #             f"Pradedama: {details.get('product', '')}"
+    #         )
+
+    #     elif event == "complete":
+    #         summary = details.get("summary", {})
+    #         self.progress.setValue(100)
+    #         self.status_label.setText(
+    #             f"Baigta. Nepavyko: {len(summary.get('failed', []))}"
+    #         )
+    #         self.close_button.setEnabled(True)
+
+    #     self.log.verticalScrollBar().setValue(
+    #         self.log.verticalScrollBar().maximum()
+    #     )
+
     @Slot(str, object)
     def add_event(self, message, details):
-        self.log.appendPlainText(message)
         event = details.get("event", "")
 
+        # Progreso pranešimus rodome atnaujindami esamą tekstą,
+        # o ne pridėdami naują eilutę.
         if event == "progress":
-            percent = details.get("percent")
-            if percent is not None:
-                self.progress.setValue(int(percent))
-
+            index = details.get("index", 0)
+            total = details.get("total", 0)
             product = details.get("product", "")
+            percent = details.get("percent")
+            downloaded = details.get("downloaded", 0)
+            total_bytes = details.get("total_bytes", 0)
+
+            downloaded_mb = downloaded / (1024 * 1024)
+            total_mb = total_bytes / (1024 * 1024)
+
             self.status_label.setText(
-                f"Siunčiama: {product}"
+                f"Siunčiama [{index}/{total}]: {product}\n"
+                f"{downloaded_mb:.1f} MB"
+                + (f" / {total_mb:.1f} MB" if total_bytes else "")
+            )
+
+            if percent is not None and total:
+                overall = ((index - 1) + percent / 100) / total * 100
+                self.progress.setValue(int(overall))
+
+            return
+
+        # Į logą dedame tik svarbius įvykius.
+        self.log.appendPlainText(message)
+
+        if event == "product_start":
+            self.status_label.setText(
+                f"Pradedama [{details.get('index')}/{details.get('total')}]: "
+                f"{details.get('product', '')}"
             )
 
         elif event == "product_complete":
-            self.progress.setValue(100)
+            index = details.get("index", 0)
+            total = details.get("total", 0)
+
+            if total:
+                self.progress.setValue(int(index / total * 100))
+
             self.status_label.setText(
-                f"Baigta: {details.get('product', '')}"
+                f"Baigta [{index}/{total}]: {details.get('product', '')}"
             )
 
-        elif event == "product_start":
-            self.progress.setValue(0)
-            self.status_label.setText(
-                f"Pradedama: {details.get('product', '')}"
-            )
+        elif event == "skipped":
+            self.status_label.setText(message)
+
+        elif event in ("auth", "prepare", "start"):
+            self.status_label.setText(message)
+
+        elif event == "product_failed":
+            self.status_label.setText(message)
 
         elif event == "complete":
             summary = details.get("summary", {})
             self.progress.setValue(100)
             self.status_label.setText(
-                f"Baigta. Nepavyko: {len(summary.get('failed', []))}"
+                f"Atsisiuntimas baigtas. "
+                f"Nepavyko: {len(summary.get('failed', []))}"
             )
+            self.close_button.setEnabled(True)
+
+        elif event == "cancelled":
+            summary = details.get("summary", {})
+            self.status_label.setText("Atsisiuntimas sustabdytas.")
+            self.stop_button.setEnabled(False)
             self.close_button.setEnabled(True)
 
         self.log.verticalScrollBar().setValue(
@@ -196,6 +279,7 @@ class DownloadProgressDialog(QDialog):
 
     def finish(self):
         self.close_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
 
 
 class SearchWorker(QObject):
@@ -258,7 +342,7 @@ class DownloadWorker(QObject):
     finished = Signal()
 
     def __init__(self, products, selected, geometry, settings,
-                 username, password):
+                 username, password, cancel_control):
         super().__init__()
         self.products = products
         self.selected = selected
@@ -266,6 +350,7 @@ class DownloadWorker(QObject):
         self.settings = dict(settings)
         self.username = username
         self.password = password
+        self.cancel_control = cancel_control
 
     @Slot()
     def run(self):
@@ -287,6 +372,7 @@ class DownloadWorker(QObject):
                 password=self.password,
                 progress_callback=lambda message, details=None:
                     self.progress.emit(message, details or {}),
+                cancel_control=self.cancel_control,
             )
 
             save_date_metadata(plan)
@@ -368,6 +454,46 @@ class MainWindowController(QObject):
         if self.btn_process:
             self.btn_process.clicked.connect(self.process_selected)
         self.refresh_data()
+
+    def confirm_stop_download(self):
+        if not getattr(self, "download_control", None):
+            return
+
+        dialog = QMessageBox(self.window)
+        dialog.setWindowTitle("Sustabdyti atsisiuntimą?")
+        dialog.setText("Ką norėtum daryti su atsisiųstais failais?")
+        dialog.setIcon(QMessageBox.Icon.Question)
+
+        continue_button = dialog.addButton(
+            "Tęsti atsisiuntimą",
+            QMessageBox.ButtonRole.RejectRole,
+        )
+        keep_button = dialog.addButton(
+            "Sustabdyti ir palikti failus",
+            QMessageBox.ButtonRole.AcceptRole,
+        )
+        delete_button = dialog.addButton(
+            "Sustabdyti ir ištrinti atsisiųstus failus",
+            QMessageBox.ButtonRole.DestructiveRole,
+        )
+
+        dialog.exec()
+        clicked = dialog.clickedButton()
+
+        if clicked == continue_button:
+            return
+
+        if clicked == keep_button:
+            self.download_control.request_cancel(delete_downloaded=False)
+            self.download_dialog.status_label.setText(
+                "Stabdomas atsisiuntimas…"
+            )
+
+        elif clicked == delete_button:
+            self.download_control.request_cancel(delete_downloaded=True)
+            self.download_dialog.status_label.setText(
+                "Stabdomas atsisiuntimas ir šalinami nauji failai…"
+            )
 
     def find(self, cls, name):
         return self.window.findChild(cls, name)
@@ -644,6 +770,9 @@ class MainWindowController(QObject):
             return
 
         self.download_dialog = DownloadProgressDialog(self.window)
+        self.download_dialog.stop_requested.connect(
+            self.confirm_stop_download
+        )
         self.download_dialog.show()
         self.save_settings()
         self.btn_download.setEnabled(False)
@@ -658,6 +787,7 @@ class MainWindowController(QObject):
         # self.download_thread.finished.connect(self.download_worker.deleteLater)
         # self.download_thread.finished.connect(self.on_download_finished)
         # self.download_thread.start()
+        self.download_control = DownloadControl()
         self.download_worker = DownloadWorker(
             self.last_search["products"],
             selected,
@@ -665,6 +795,7 @@ class MainWindowController(QObject):
             self.current_settings(),
             username,
             password,
+            self.download_control,
         )
 
         password = None
@@ -687,6 +818,30 @@ class MainWindowController(QObject):
         failed = summary.get("failed", [])
         skipped = summary.get("skipped", [])
         successful = summary.get("successful", [])
+
+        if summary.get("cancelled"):
+            deleted = summary.get("deleted", [])
+
+            message = (
+                "Atsisiuntimas sustabdytas.\n\n"
+                f"Naujai atsisiųsta: {len(successful)}\n"
+                f"Jau buvo kataloge: {len(skipped)}\n"
+                f"Ištrinta šios sesijos failų: {len(deleted)}\n"
+                f"Nepavyko: {len(failed)}\n\n"
+                f"Katalogas: {summary.get('directory', '—')}"
+            )
+
+            if getattr(self, "download_dialog", None):
+                self.download_dialog.add_event(
+                    message, {"event": "cancelled", "summary": summary}
+                )
+
+            self.set_status("Atsisiuntimas sustabdytas.")
+            self.refresh_data()
+            QMessageBox.information(
+                self.window, "Atsisiuntimas sustabdytas", message
+            )
+            return
 
         if failed:
             message = (
@@ -720,6 +875,7 @@ class MainWindowController(QObject):
             self.download_thread.deleteLater()
         self.download_thread = None
         self.download_worker = None
+        self.download_control = None
         if self.btn_download:
             self.btn_download.setEnabled(True)
 

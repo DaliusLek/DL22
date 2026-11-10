@@ -325,24 +325,207 @@ def confirm_download():
 
 
 
+# def download_products(
+#     downloads,
+#     selected_date,
+#     token,
+#     progress_callback=None,
+# ):
+#     import os
+#     import requests
+#     import config
+
+#     def report(message, **details):
+#         if details.get("event") != "progress":
+#             print(message)
+
+#         if progress_callback:
+#             progress_callback(message, details)
+
+#     download_dir = os.path.join(
+#         config.DOWNLOAD_BASE_DIR, selected_date
+#     )
+#     os.makedirs(download_dir, exist_ok=True)
+
+#     session = requests.Session()
+#     session.headers.update({
+#         "Authorization": f"Bearer {token}",
+#         "User-Agent": "Mozilla/5.0",
+#         "Accept": "*/*",
+#     })
+
+#     successful = []
+#     skipped = []
+#     failed = []
+
+#     total_products = len(downloads)
+#     report(
+#         f"Pradedamas atsisiuntimas. Produktų: {total_products}.",
+#         event="start",
+#         total=total_products,
+#         directory=download_dir,
+#     )
+
+#     for index, item in enumerate(downloads, start=1):
+#         product_id = item["id"]
+#         url = item["url"]
+#         file_path = os.path.join(download_dir, f"{product_id}.zip")
+#         part_path = file_path + ".part"
+
+#         if os.path.isfile(file_path) and os.path.getsize(file_path) > 0:
+#             skipped.append(product_id)
+#             report(
+#                 f"[{index}/{total_products}] Failas jau yra: {product_id}",
+#                 event="skipped",
+#                 index=index,
+#                 total=total_products,
+#                 product=product_id,
+#             )
+#             continue
+
+#         report(
+#             f"[{index}/{total_products}] Pradedamas: {product_id}",
+#             event="product_start",
+#             index=index,
+#             total=total_products,
+#             product=product_id,
+#             percent=0,
+#         )
+
+#         try:
+#             with session.get(
+#                 url,
+#                 stream=True,
+#                 timeout=(15, 120),
+#                 allow_redirects=True,
+#             ) as response:
+#                 response.raise_for_status()
+
+#                 total_size = int(response.headers.get("content-length", 0))
+#                 downloaded = 0
+
+#                 try:
+#                     with open(part_path, "wb") as file:
+#                         for chunk in response.iter_content(
+#                             chunk_size=1024 * 1024
+#                         ):
+#                             if not chunk:
+#                                 continue
+
+#                             file.write(chunk)
+#                             downloaded += len(chunk)
+
+#                             percent = (
+#                                 min(100, downloaded * 100 / total_size)
+#                                 if total_size > 0
+#                                 else None
+#                             )
+
+#                             report(
+#                                 f"{product_id}: "
+#                                 f"{downloaded / 1024 / 1024:.1f} MB"
+#                                 + (
+#                                     f" / {total_size / 1024 / 1024:.1f} MB"
+#                                     if total_size > 0 else ""
+#                                 ),
+#                                 event="progress",
+#                                 index=index,
+#                                 total=total_products,
+#                                 product=product_id,
+#                                 downloaded=downloaded,
+#                                 total_bytes=total_size,
+#                                 percent=percent,
+#                             )
+
+#                     if not os.path.isfile(part_path) or os.path.getsize(part_path) == 0:
+#                         raise RuntimeError("Gautas tuščias ZIP failas.")
+
+#                     os.replace(part_path, file_path)
+#                     successful.append(product_id)
+
+#                     report(
+#                         f"[{index}/{total_products}] Baigta: {product_id}",
+#                         event="product_complete",
+#                         index=index,
+#                         total=total_products,
+#                         product=product_id,
+#                         percent=100,
+#                     )
+
+#                 except Exception:
+#                     if os.path.exists(part_path):
+#                         os.remove(part_path)
+#                     raise
+
+#         except Exception as exc:
+#             if os.path.exists(part_path):
+#                 try:
+#                     os.remove(part_path)
+#                 except OSError:
+#                     pass
+
+#             failed.append({"product": product_id, "error": str(exc)})
+#             report(
+#                 f"[{index}/{total_products}] KLAIDA: {product_id}: {exc}",
+#                 event="product_failed",
+#                 index=index,
+#                 total=total_products,
+#                 product=product_id,
+#                 error=str(exc),
+#             )
+
+#     session.close()
+
+#     summary = {
+#         "directory": download_dir,
+#         "total": total_products,
+#         "successful": successful,
+#         "skipped": skipped,
+#         "failed": failed,
+#         "complete": len(failed) == 0,
+#     }
+
+#     report(
+#         f"Atsisiuntimas baigtas. Pavyko: {len(successful)}, "
+#         f"jau buvo: {len(skipped)}, nepavyko: {len(failed)}.",
+#         event="complete",
+#         summary=summary,
+#     )
+
+#     return summary
+
+class DownloadControl:
+    def __init__(self):
+        import threading
+        self._event = threading.Event()
+        self.delete_downloaded = False
+
+    def request_cancel(self, delete_downloaded=False):
+        self.delete_downloaded = delete_downloaded
+        self._event.set()
+
+    def is_cancelled(self):
+        return self._event.is_set()
+
+
 def download_products(
     downloads,
     selected_date,
     token,
     progress_callback=None,
+    cancel_control=None,
 ):
     import os
     import requests
     import config
 
     def report(message, **details):
-        print(message)
+        if details.get("event") != "progress":
+            print(message)
         if progress_callback:
             progress_callback(message, details)
 
-    download_dir = os.path.join(
-        config.DOWNLOAD_BASE_DIR, selected_date
-    )
+    download_dir = os.path.join(config.DOWNLOAD_BASE_DIR, selected_date)
     os.makedirs(download_dir, exist_ok=True)
 
     session = requests.Session()
@@ -355,124 +538,139 @@ def download_products(
     successful = []
     skipped = []
     failed = []
-
+    deleted = []
+    cancelled = False
     total_products = len(downloads)
+
+    def is_cancelled():
+        return cancel_control is not None and cancel_control.is_cancelled()
+
     report(
         f"Pradedamas atsisiuntimas. Produktų: {total_products}.",
-        event="start",
-        total=total_products,
-        directory=download_dir,
+        event="start", total=total_products, directory=download_dir,
     )
 
-    for index, item in enumerate(downloads, start=1):
-        product_id = item["id"]
-        url = item["url"]
-        file_path = os.path.join(download_dir, f"{product_id}.zip")
-        part_path = file_path + ".part"
+    try:
+        for index, item in enumerate(downloads, start=1):
+            if is_cancelled():
+                cancelled = True
+                break
 
-        if os.path.isfile(file_path) and os.path.getsize(file_path) > 0:
-            skipped.append(product_id)
+            product_id = item["id"]
+            url = item["url"]
+            file_path = os.path.join(download_dir, f"{product_id}.zip")
+            part_path = file_path + ".part"
+
+            if os.path.isfile(file_path) and os.path.getsize(file_path) > 0:
+                skipped.append(product_id)
+                report(
+                    f"[{index}/{total_products}] Failas jau yra: {product_id}",
+                    event="skipped", index=index, total=total_products,
+                    product=product_id,
+                )
+                continue
+
             report(
-                f"[{index}/{total_products}] Failas jau yra: {product_id}",
-                event="skipped",
-                index=index,
-                total=total_products,
-                product=product_id,
+                f"[{index}/{total_products}] Pradedamas: {product_id}",
+                event="product_start", index=index, total=total_products,
+                product=product_id, percent=0,
             )
-            continue
 
-        report(
-            f"[{index}/{total_products}] Pradedamas: {product_id}",
-            event="product_start",
-            index=index,
-            total=total_products,
-            product=product_id,
-            percent=0,
-        )
+            try:
+                with session.get(
+                    url,
+                    stream=True,
+                    timeout=(15, 120),
+                    allow_redirects=True,
+                ) as response:
+                    response.raise_for_status()
+                    total_size = int(response.headers.get("content-length", 0))
+                    downloaded = 0
 
-        try:
-            with session.get(
-                url,
-                stream=True,
-                timeout=(15, 120),
-                allow_redirects=True,
-            ) as response:
-                response.raise_for_status()
+                    try:
+                        with open(part_path, "wb") as file:
+                            for chunk in response.iter_content(
+                                chunk_size=1024 * 1024
+                            ):
+                                if is_cancelled():
+                                    cancelled = True
+                                    break
 
-                total_size = int(response.headers.get("content-length", 0))
-                downloaded = 0
+                                if not chunk:
+                                    continue
 
-                try:
-                    with open(part_path, "wb") as file:
-                        for chunk in response.iter_content(
-                            chunk_size=1024 * 1024
-                        ):
-                            if not chunk:
-                                continue
+                                file.write(chunk)
+                                downloaded += len(chunk)
 
-                            file.write(chunk)
-                            downloaded += len(chunk)
+                                percent = (
+                                    min(100, downloaded * 100 / total_size)
+                                    if total_size > 0 else None
+                                )
 
-                            percent = (
-                                min(100, downloaded * 100 / total_size)
-                                if total_size > 0
-                                else None
-                            )
+                                report(
+                                    f"{product_id}: {downloaded / 1024 / 1024:.1f} MB",
+                                    event="progress",
+                                    index=index,
+                                    total=total_products,
+                                    product=product_id,
+                                    downloaded=downloaded,
+                                    total_bytes=total_size,
+                                    percent=percent,
+                                )
 
-                            report(
-                                f"{product_id}: "
-                                f"{downloaded / 1024 / 1024:.1f} MB"
-                                + (
-                                    f" / {total_size / 1024 / 1024:.1f} MB"
-                                    if total_size > 0 else ""
-                                ),
-                                event="progress",
-                                index=index,
-                                total=total_products,
-                                product=product_id,
-                                downloaded=downloaded,
-                                total_bytes=total_size,
-                                percent=percent,
-                            )
+                        if cancelled:
+                            if os.path.exists(part_path):
+                                os.remove(part_path)
+                            break
 
-                    if not os.path.isfile(part_path) or os.path.getsize(part_path) == 0:
-                        raise RuntimeError("Gautas tuščias ZIP failas.")
+                        if not os.path.isfile(part_path) or os.path.getsize(part_path) == 0:
+                            raise RuntimeError("Gautas tuščias ZIP failas.")
 
-                    os.replace(part_path, file_path)
-                    successful.append(product_id)
+                        os.replace(part_path, file_path)
+                        successful.append(product_id)
 
-                    report(
-                        f"[{index}/{total_products}] Baigta: {product_id}",
-                        event="product_complete",
-                        index=index,
-                        total=total_products,
-                        product=product_id,
-                        percent=100,
-                    )
+                        report(
+                            f"[{index}/{total_products}] Baigta: {product_id}",
+                            event="product_complete",
+                            index=index, total=total_products,
+                            product=product_id, percent=100,
+                        )
 
-                except Exception:
-                    if os.path.exists(part_path):
+                    except Exception:
+                        if os.path.exists(part_path):
+                            os.remove(part_path)
+                        raise
+
+            except Exception as exc:
+                if cancelled:
+                    break
+
+                if os.path.exists(part_path):
+                    try:
                         os.remove(part_path)
-                    raise
+                    except OSError:
+                        pass
 
-        except Exception as exc:
-            if os.path.exists(part_path):
-                try:
-                    os.remove(part_path)
-                except OSError:
-                    pass
+                failed.append({"product": product_id, "error": str(exc)})
+                report(
+                    f"[{index}/{total_products}] KLAIDA: {product_id}: {exc}",
+                    event="product_failed",
+                    index=index, total=total_products,
+                    product=product_id, error=str(exc),
+                )
 
-            failed.append({"product": product_id, "error": str(exc)})
-            report(
-                f"[{index}/{total_products}] KLAIDA: {product_id}: {exc}",
-                event="product_failed",
-                index=index,
-                total=total_products,
-                product=product_id,
-                error=str(exc),
-            )
+    finally:
+        session.close()
 
-    session.close()
+    if cancelled and cancel_control.delete_downloaded:
+        for product_id in successful:
+            file_path = os.path.join(download_dir, f"{product_id}.zip")
+            try:
+                if os.path.isfile(file_path):
+                    os.remove(file_path)
+                    deleted.append(product_id)
+            except OSError as exc:
+                failed.append({"product": product_id, "error": str(exc)})
 
     summary = {
         "directory": download_dir,
@@ -480,14 +678,23 @@ def download_products(
         "successful": successful,
         "skipped": skipped,
         "failed": failed,
-        "complete": len(failed) == 0,
+        "complete": not cancelled and len(failed) == 0,
+        "cancelled": cancelled,
+        "deleted": deleted,
     }
 
-    report(
-        f"Atsisiuntimas baigtas. Pavyko: {len(successful)}, "
-        f"jau buvo: {len(skipped)}, nepavyko: {len(failed)}.",
-        event="complete",
-        summary=summary,
-    )
+    if cancelled:
+        report(
+            "Atsisiuntimas sustabdytas.",
+            event="cancelled",
+            summary=summary,
+        )
+    else:
+        report(
+            f"Atsisiuntimas baigtas. Pavyko: {len(successful)}, "
+            f"jau buvo: {len(skipped)}, nepavyko: {len(failed)}.",
+            event="complete",
+            summary=summary,
+        )
 
     return summary
