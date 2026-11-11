@@ -89,7 +89,7 @@ def request_with_retry(session, url, params=None):
             ) from error
 
 
-def search_products(bbox):
+def search_products(bbox, progress_callback=None):
 
     params = {
         "bbox": ",".join(map(str, bbox)),
@@ -151,6 +151,13 @@ def search_products(bbox):
                 end="",
                 flush=True
             )
+
+            if progress_callback is not None:
+                progress_callback(
+                    "search_page",
+                    page=page_number,
+                    count=len(products)
+                )
 
             next_url = None
 

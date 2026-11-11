@@ -13,14 +13,99 @@
      <widget class="QWidget" name="sidebar">
       <property name="minimumSize"><size><width>200</width><height>0</height></size></property>
       <property name="maximumSize"><size><width>220</width><height>16777215</height></size></property>
-      <property name="styleSheet"><string notr="true">QWidget#sidebar { background: #E9EEF5; } QPushButton { text-align: left; padding: 10px 12px; border: none; border-radius: 6px; background: transparent; } QPushButton:hover { background: #DCE5F1; }</string></property>
+      
+<property name="styleSheet">
+ <string notr="true">
+QWidget#sidebar {
+    background-color: #192636;
+}
+
+QWidget#sidebar QPushButton {
+    background-color: transparent;
+    color: #E8EEF8;
+    border: none;
+    border-radius: 8px;
+    padding: 14px 16px;
+    text-align: left;
+    font-size: 14px;
+    font-weight: 500;
+}
+
+QWidget#sidebar QPushButton:hover {
+    background-color: #2B4059;
+}
+
+QWidget#sidebar QPushButton:checked {
+    background-color: #315E9F;
+    color: white;
+    font-weight: 600;
+}
+ </string>
+</property>
+
       <layout class="QVBoxLayout" name="sidebarLayout">
        <property name="spacing"><number>8</number></property>
        <property name="leftMargin"><number>12</number></property><property name="topMargin"><number>18</number></property><property name="rightMargin"><number>12</number></property><property name="bottomMargin"><number>12</number></property>
-       <item><widget class="QPushButton" name="btnNavSearch"><property name="text"><string>Paieška</string></property></widget></item>
-       <item><widget class="QPushButton" name="btnNavData"><property name="text"><string>Turimi duomenys</string></property></widget></item>
-       <item><widget class="QPushButton" name="btnNavSettings"><property name="text"><string>Nustatymai</string></property></widget></item>
-       <item><spacer name="sidebarSpacer"><property name="orientation"><enum>Qt::Orientation::Vertical</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>40</height></size></property></spacer></item>
+       
+        <item>
+        <widget class="QPushButton" name="btnNavSearch">
+        <property name="checkable"><bool>true</bool></property>
+        <property name="checked"><bool>true</bool></property>
+        <property name="text"><string>Paieška</string></property>
+        </widget>
+        </item>
+
+        <item>
+        <widget class="QPushButton" name="btnNavData">
+        <property name="checkable"><bool>true</bool></property>
+        <property name="text"><string>Turimi duomenys</string></property>
+        </widget>
+        </item>
+
+        <item>
+        <widget class="QPushButton" name="btnNavSettings">
+        <property name="checkable"><bool>true</bool></property>
+        <property name="text"><string>Nustatymai</string></property>
+        </widget>
+        </item>
+
+       
+<item>
+ <spacer name="sidebarSpacer">
+  <property name="orientation">
+   <enum>Qt::Orientation::Vertical</enum>
+  </property>
+  <property name="sizeHint" stdset="0">
+   <size>
+    <width>20</width>
+    <height>40</height>
+   </size>
+  </property>
+ </spacer>
+</item>
+
+<item>
+ <widget class="QLabel" name="lblLithuaniaMap">
+  <property name="minimumSize">
+   <size>
+    <width>0</width>
+    <height>120</height>
+   </size>
+  </property>
+  <property name="alignment">
+   <set>Qt::AlignmentFlag::AlignCenter</set>
+  </property>
+  <property name="styleSheet">
+   <string notr="true">background: transparent;</string>
+  </property>
+  <property name="text">
+   <string/>
+  </property>
+ </widget>
+</item>
+
+
+
       </layout>
      </widget>
     </item>
@@ -32,8 +117,67 @@
        <property name="styleSheet"><string notr="true">QWidget#pageSearch, QWidget#pageData, QWidget#pageSettings { background-color: #F3F6FB; } QFrame#frameSearchParams, QFrame#frameSearchProgress, QFrame#frameSearchResults, QFrame#frameDataSummary, QFrame#frameDataList, QFrame#frameSettingsPaths, QFrame#frameSettingsProcessing { background-color: white; border: 1px solid #DCE3ED; border-radius: 10px; }</string></property>
        <layout class="QVBoxLayout" name="verticalLayout_3">
         <property name="spacing"><number>12</number></property><property name="leftMargin"><number>20</number></property><property name="topMargin"><number>20</number></property><property name="rightMargin"><number>20</number></property><property name="bottomMargin"><number>20</number></property>
-        <item><widget class="QLabel" name="lblSearchTitle"><property name="font"><font><pointsize>22</pointsize><bold>true</bold></font></property><property name="text"><string>Sentinel-2 paieška</string></property></widget></item>
-        <item><widget class="QLabel" name="lblSearchSubtitle"><property name="text"><string>Palydovinių duomenų paieška pasirinktoje teritorijoje</string></property></widget></item>
+        
+<item>
+ <widget class="QFrame" name="frameSearchBanner">
+  <property name="minimumSize">
+   <size><width>0</width><height>135</height></size>
+  </property>
+  <property name="maximumSize">
+   <size><width>16777215</width><height>135</height></size>
+  </property>
+  <property name="styleSheet">
+   <string notr="true">
+QFrame#frameSearchBanner {
+    background: transparent;
+    border: none;
+}
+QLabel#lblSearchTitle {
+    color: #14243C;
+    background: transparent;
+}
+QLabel#lblSearchSubtitle {
+    color: #344963;
+    background: transparent;
+}
+   </string>
+  </property>
+  <layout class="QVBoxLayout" name="searchBannerLayout">
+   <property name="leftMargin"><number>12</number></property>
+   <property name="topMargin"><number>12</number></property>
+   <property name="rightMargin"><number>12</number></property>
+   <property name="bottomMargin"><number>12</number></property>
+   <item>
+    <widget class="QLabel" name="lblSearchTitle">
+     <property name="font">
+      <font><pointsize>22</pointsize><bold>true</bold></font>
+     </property>
+     <property name="text">
+      <string>Sentinel-2 paieška</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QLabel" name="lblSearchSubtitle">
+     <property name="text">
+      <string>Palydovinių duomenų paieška pasirinktoje teritorijoje</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <spacer name="bannerBottomSpacer">
+     <property name="orientation">
+      <enum>Qt::Orientation::Vertical</enum>
+     </property>
+     <property name="sizeHint" stdset="0">
+      <size><width>20</width><height>20</height></size>
+     </property>
+    </spacer>
+   </item>
+  </layout>
+ </widget>
+</item>
+
         <item>
          <widget class="QFrame" name="frameSearchParams">
           <property name="sizePolicy"><sizepolicy hsizetype="Expanding" vsizetype="Preferred"><horstretch>1</horstretch><verstretch>0</verstretch></sizepolicy></property>
@@ -54,7 +198,29 @@
              <item row="1" column="3"><widget class="QSpinBox" name="spinMaxClouds"><property name="suffix"><string> %</string></property><property name="maximum"><number>100</number></property><property name="value"><number>80</number></property><property name="sizePolicy"><sizepolicy hsizetype="Expanding" vsizetype="Fixed"><horstretch>1</horstretch><verstretch>0</verstretch></sizepolicy></property></widget></item>
             </layout>
            </item>
-           <item><widget class="QPushButton" name="btnSearch"><property name="minimumSize"><size><width>0</width><height>38</height></size></property><property name="font"><font><pointsize>11</pointsize><bold>true</bold></font></property><property name="text"><string>Ieškoti Sentinel-2 produktų</string></property></widget></item>
+           <item><widget class="QPushButton" name="btnSearch"><property name="minimumSize"><size><width>0</width><height>38</height></size></property><property name="font"><font><pointsize>11</pointsize><bold>true</bold></font></property><property name="text"><string>Ieškoti Sentinel-2 produktų</string></property>
+<property name="styleSheet">
+ <string notr="true">
+QPushButton#btnSearch {
+    background-color: #1769E8;
+    color: white;
+    border: none;
+    border-radius: 7px;
+    padding: 10px 16px;
+    font-weight: 600;
+}
+QPushButton#btnSearch:hover {
+    background-color: #0E58CE;
+}
+QPushButton#btnSearch:pressed {
+    background-color: #0946A6;
+}
+QPushButton#btnSearch:disabled {
+    background-color: #A8B7CB;
+}
+ </string>
+</property>
+</widget></item>
           </layout>
          </widget>
         </item>
@@ -64,7 +230,26 @@
           <layout class="QVBoxLayout" name="verticalLayout_5">
            <property name="leftMargin"><number>16</number></property><property name="topMargin"><number>12</number></property><property name="rightMargin"><number>16</number></property><property name="bottomMargin"><number>12</number></property>
            <item><widget class="QLabel" name="lblSearchProgressTitle"><property name="font"><font><pointsize>14</pointsize><bold>true</bold></font></property><property name="text"><string>Paieškos eiga</string></property></widget></item>
-           <item><widget class="QProgressBar" name="progressSearch"><property name="value"><number>0</number></property></widget></item>
+           <item><widget class="QProgressBar" name="progressSearch"><property name="value"><number>0</number></property>
+<property name="minimumSize">
+ <size><width>0</width><height>14</height></size>
+</property>
+<property name="styleSheet">
+ <string notr="true">
+QProgressBar {
+    background-color: #E2E8F0;
+    border: none;
+    border-radius: 7px;
+    text-align: center;
+    color: #14243C;
+}
+QProgressBar::chunk {
+    background-color: #2376F3;
+    border-radius: 7px;
+}
+ </string>
+</property>
+</widget></item>
            <item><layout class="QHBoxLayout" name="progressInfoLayout"><item><widget class="QLabel" name="lblProductCount"><property name="text"><string>Rasta produktų: 0</string></property></widget></item><item><spacer name="progressSpacer"><property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property><property name="sizeHint" stdset="0"><size><width>40</width><height>20</height></size></property></spacer></item><item><widget class="QLabel" name="lblSearchDate"><property name="text"><string>Tikrinama data: –</string></property></widget></item></layout></item>
           </layout>
          </widget>
@@ -76,7 +261,63 @@
            <property name="spacing"><number>8</number></property><property name="leftMargin"><number>16</number></property><property name="topMargin"><number>12</number></property><property name="rightMargin"><number>16</number></property><property name="bottomMargin"><number>12</number></property>
            <item><widget class="QLabel" name="lblSearchResultsTitle"><property name="font"><font><pointsize>14</pointsize><bold>true</bold></font></property><property name="text"><string>Paieškos rezultatai</string></property></widget></item>
            <item><layout class="QHBoxLayout" name="sortLayout"><item><widget class="QLabel" name="label_12"><property name="text"><string>Rūšiuoti pagal:</string></property></widget></item><item><widget class="QComboBox" name="comboSortResults"><item><property name="text"><string>Debesuotumas (didėjimo tvarka)</string></property></item><item><property name="text"><string>Debesuotumas (mažėjimo tvarka)</string></property></item><item><property name="text"><string>Padengimas (didėjimo tvarka)</string></property></item><item><property name="text"><string>Padengimas (mažėjimo tvarka)</string></property></item><item><property name="text"><string>Data (naujausi pirmi)</string></property></item><item><property name="text"><string>Data (seniausi pirmi)</string></property></item></widget></item><item><spacer name="sortSpacer"><property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property><property name="sizeHint" stdset="0"><size><width>40</width><height>20</height></size></property></spacer></item></layout></item>
-           <item><widget class="QTableWidget" name="tableSearchResults"><property name="sizePolicy"><sizepolicy hsizetype="Expanding" vsizetype="Expanding"><horstretch>1</horstretch><verstretch>1</verstretch></sizepolicy></property><property name="alternatingRowColors"><bool>true</bool></property><property name="selectionBehavior"><enum>QAbstractItemView::SelectionBehavior::SelectRows</enum></property><property name="editTriggers"><set>QAbstractItemView::EditTrigger::NoEditTriggers</set></property><column><property name="text"><string>ID</string></property></column><column><property name="text"><string>Data</string></property></column><column><property name="text"><string>Padengimas (%)</string></property></column><column><property name="text"><string>Debesuotumas (%)</string></property></column><column><property name="text"><string>Produktų kiekis</string></property></column></widget></item>
+           <item><widget class="QTableWidget" name="tableSearchResults"><property name="sizePolicy"><sizepolicy hsizetype="Expanding" vsizetype="Expanding"><horstretch>1</horstretch><verstretch>1</verstretch></sizepolicy></property><property name="alternatingRowColors"><bool>true</bool></property><property name="selectionBehavior"><enum>QAbstractItemView::SelectionBehavior::SelectRows</enum></property><property name="editTriggers"><set>QAbstractItemView::EditTrigger::NoEditTriggers</set></property><column><property name="text"><string>ID</string></property></column><column><property name="text"><string>Data</string></property></column><column><property name="text"><string>Padengimas (%)</string></property></column><column><property name="text"><string>Debesuotumas (%)</string></property></column><column><property name="text"><string>Produktų kiekis</string></property></column>
+<property name="styleSheet">
+ <string notr="true">
+
+QTableWidget {
+    background-color: #FFFFFF;
+    alternate-background-color: #F5F8FD;
+    color: #17263D;
+    border: 1px solid #DFE7F0;
+    border-radius: 7px;
+    gridline-color: transparent;
+    selection-background-color: #C7DEFF;
+    selection-color: #10243D;
+    font-size: 12px;
+    outline: none;
+}
+
+QTableWidget::item {
+    padding: 5px;
+    border: none;
+    margin: 0px;
+}
+
+QTableWidget::item:selected {
+    background-color: #C7DEFF;
+    color: #10243D;
+    border: none;
+    margin: 0px;
+}
+
+QHeaderView::section {
+    background-color: #EDF3FA;
+    color: #17263D;
+    border: none;
+    border-right: 1px solid #DFE7F0;
+    border-bottom: 1px solid #DFE7F0;
+    padding: 8px;
+    font-weight: bold;
+}
+
+QHeaderView::section {
+    background-color: #EDF3FA;
+    color: #17263D;
+    border: none;
+    border-right: 1px solid #DFE7F0;
+    border-bottom: 1px solid #DFE7F0;
+    padding: 8px;
+    font-weight: bold;
+}
+QTableWidget::item {
+    padding: 5px;
+}
+ </string>
+</property>
+<property name="showGrid">
+ <bool>false</bool>
+</property></widget></item>
            <item><layout class="QHBoxLayout" name="horizontalLayout_5"><item><widget class="QLabel" name="lblSelectedCount"><property name="text"><string>Pasirinkta: 0</string></property></widget></item><item><spacer name="selectedSpacer"><property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property><property name="sizeHint" stdset="0"><size><width>40</width><height>20</height></size></property></spacer></item><item><widget class="QPushButton" name="btnDownloadSelected"><property name="text"><string>Atsisiųsti pasirinktus</string></property></widget></item></layout></item>
           </layout>
          </widget>
@@ -121,7 +362,7 @@
         <item>
          <widget class="QFrame" name="frameSettingsPaths">
           <layout class="QVBoxLayout" name="settingsPathsLayout">
-           <property name="spacing"><number>10</number></property><property name="leftMargin"><number>16</number></property><property name="topMargin"><number>14</number></property><property name="rightMargin"><number>16</number></property><property name="bottomMargin"><number>14</number></property>
+           <property name="spacing"><number>14</number></property><property name="leftMargin"><number>16</number></property><property name="topMargin"><number>14</number></property><property name="rightMargin"><number>16</number></property><property name="bottomMargin"><number>14</number></property>
            <item><widget class="QLabel" name="lblSettingsPathsTitle"><property name="font"><font><pointsize>14</pointsize><bold>true</bold></font></property><property name="text"><string>Katalogai ir teritorija</string></property></widget></item>
            <item><widget class="QLabel" name="lblSettingsDataDirectoryCaption"><property name="text"><string>Sentinel-2 produktų saugojimo katalogas</string></property></widget></item>
            <item><layout class="QHBoxLayout" name="dataDirectoryLayout"><item><widget class="QLineEdit" name="editDataDirectory"><property name="placeholderText"><string>Pasirinkite produktų saugojimo aplanką...</string></property></widget></item><item><widget class="QPushButton" name="btnBrowseDataDirectory"><property name="text"><string>Naršyti...</string></property></widget></item></layout></item>

@@ -34,7 +34,12 @@ def run_search(progress=None):
     bbox = get_bbox(geometry)
 
     notify("searching_products")
-    products = search_products(bbox)
+
+    products = search_products(
+        bbox,
+        progress_callback=notify
+    )
+
     notify("products_found", count=len(products))
 
     if not products:

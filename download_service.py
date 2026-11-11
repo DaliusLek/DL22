@@ -81,6 +81,18 @@ def start_date_download(
     selected_date = download_plan["date"]
     downloads = download_plan["downloads"]
 
+    if cancel_control is not None and cancel_control.is_cancelled():
+        return {
+            "directory": None,
+            "total": len(downloads),
+            "successful": [],
+            "skipped": [],
+            "failed": [],
+            "complete": False,
+            "cancelled": True,
+            "deleted": [],
+        }
+
     token = get_download_token(
         username=username,
         password=password,

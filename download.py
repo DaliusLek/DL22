@@ -497,15 +497,22 @@ def confirm_download():
 class DownloadControl:
     def __init__(self):
         import threading
+
         self._event = threading.Event()
+        self._lock = threading.Lock()
         self.delete_downloaded = False
 
     def request_cancel(self, delete_downloaded=False):
-        self.delete_downloaded = delete_downloaded
-        self._event.set()
+        with self._lock:
+            self.delete_downloaded = delete_downloaded
+            self._event.set()
 
     def is_cancelled(self):
         return self._event.is_set()
+
+    def should_delete_downloaded(self):
+        with self._lock:
+            return self._event.is_set() and self.delete_downloaded
 
 
 def download_products(
@@ -576,6 +583,10 @@ def download_products(
                 product=product_id, percent=0,
             )
 
+            if is_cancelled():
+                cancelled = True
+                break
+
             try:
                 with session.get(
                     url,
@@ -618,13 +629,22 @@ def download_products(
                                     percent=percent,
                                 )
 
-                        if cancelled:
+                        if cancelled or is_cancelled():
+                            cancelled = True
                             if os.path.exists(part_path):
                                 os.remove(part_path)
                             break
 
                         if not os.path.isfile(part_path) or os.path.getsize(part_path) == 0:
                             raise RuntimeError("Gautas tuščias ZIP failas.")
+
+                        if is_cancelled():
+                            cancelled = True
+
+                            if os.path.exists(part_path):
+                                os.remove(part_path)
+
+                            break
 
                         os.replace(part_path, file_path)
                         successful.append(product_id)
@@ -662,7 +682,11 @@ def download_products(
     finally:
         session.close()
 
-    if cancelled and cancel_control.delete_downloaded:
+    if (
+        cancelled
+        and cancel_control is not None
+        and cancel_control.should_delete_downloaded()
+    ):
         for product_id in successful:
             file_path = os.path.join(download_dir, f"{product_id}.zip")
             try:

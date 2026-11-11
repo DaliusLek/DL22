@@ -13,13 +13,13 @@ import traceback
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal, Slot, QFile, QUrl, QDate, QSignalBlocker, Qt
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QObject, QThread, Signal, Slot, QFile, QUrl, QDate, QSignalBlocker, Qt, QSize, QEvent
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QColor, QLinearGradient
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import (
     QApplication, QWidget, QPushButton, QStackedWidget, QMessageBox,
     QTableWidget, QTableWidgetItem, QProgressBar, QLabel, QFileDialog,
-    QLineEdit, QCheckBox, QDateEdit, QSpinBox, QComboBox, QHeaderView,
+    QLineEdit, QCheckBox, QDateEdit, QSpinBox, QComboBox, QHeaderView, QFrame,
     QAbstractItemView, QDialog, QFormLayout, QDialogButtonBox, QVBoxLayout, QHBoxLayout, QPlainTextEdit,
 )
 
@@ -387,7 +387,436 @@ class DownloadWorker(QObject):
             self.finished.emit()
 
 
+class SatelliteBanner(QObject):
+    def __init__(self, frame, image_path):
+        super().__init__(frame)
+
+        self.frame = frame
+        self.image = QPixmap(str(image_path))
+
+        self.background = QLabel(frame)
+        self.background.setObjectName("satelliteBannerBackground")
+        self.background.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents
+        )
+        self.background.lower()
+
+        self.frame.installEventFilter(self)
+        self.update_background()
+
+    def eventFilter(self, watched, event):
+        if (
+            watched is self.frame
+            and event.type() == QEvent.Type.Resize
+        ):
+            self.update_background()
+
+        return super().eventFilter(watched, event)
+
+    def update_background(self):
+        width = self.frame.width()
+        height = self.frame.height()
+
+        if width <= 0 or height <= 0:
+            return
+
+        canvas = QPixmap(width, height)
+        canvas.fill(QColor("#F3F6FB"))
+
+        if not self.image.isNull():
+            painter = QPainter(canvas)
+
+            # Nuotrauka uzpildo banerio plota
+            scaled = self.image.scaled(
+                width,
+                height,
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation
+            )
+
+            x = (width - scaled.width()) // 2
+            y = (height - scaled.height()) // 2
+            painter.drawPixmap(x, y, scaled)
+
+            # Baltas perejimas is kaires i desine
+            gradient = QLinearGradient(0, 0, width, 0)
+            gradient.setColorAt(0.0, QColor(243, 246, 251, 255))
+            gradient.setColorAt(0.38, QColor(243, 246, 251, 255))
+            gradient.setColorAt(0.72, QColor(243, 246, 251, 120))
+            gradient.setColorAt(1.0, QColor(243, 246, 251, 0))
+
+            painter.fillRect(canvas.rect(), gradient)
+            painter.end()
+
+        self.background.setGeometry(0, 0, width, height)
+        self.background.setPixmap(canvas)
+        self.background.lower()
+
+
+
 class MainWindowController(QObject):
+    
+    def update_active_navigation(self, index):
+        buttons = [
+            self.btn_nav_search,
+            self.btn_nav_data,
+            self.btn_nav_settings,
+        ]
+
+        for button_index, button in enumerate(buttons):
+            button.setChecked(button_index == index)
+
+    
+    def setup_data_page_style(self):
+        # Antrastes
+        title = self.find(QLabel, "lblDataTitle")
+        subtitle = self.find(QLabel, "lblDataSubtitle")
+
+        title.setStyleSheet("""
+            color: #14243C;
+            font-size: 28px;
+            font-weight: bold;
+        """)
+
+        subtitle.setStyleSheet("""
+            color: #50647D;
+            font-size: 12px;
+        """)
+
+        # Statistikos korteles
+        card_names = [
+            "frameDataProductCount",
+            "frameDataDiskUsage",
+            "frameDataProcessedCount",
+        ]
+
+        for name in card_names:
+            card = self.find(QFrame, name)
+            card.setStyleSheet("""
+                QFrame {
+                    background-color: #F7FAFF;
+                    border: 1px solid #DCE6F3;
+                    border-radius: 10px;
+                }
+                QLabel {
+                    background: transparent;
+                    border: none;
+                    color: #17263D;
+                }
+            """)
+
+        # Statistikos skaiciai
+        for name in [
+            "lblDataProductCount",
+            "lblDataDiskUsage",
+            "lblDataProcessedCount",
+        ]:
+            label = self.find(QLabel, name)
+            label.setStyleSheet("""
+                color: #1769E8;
+                font-size: 28px;
+                font-weight: bold;
+                background: transparent;
+                border: none;
+            """)
+
+        # Mygtukai
+        primary_buttons = [
+            "btnProcessSelected",
+        ]
+
+        secondary_buttons = [
+            "btnRefreshData",
+            "btnOpenDataFolder",
+        ]
+
+        for name in primary_buttons:
+            button = self.find(QPushButton, name)
+            button.setStyleSheet("""
+                QPushButton {
+                    background-color: #1769E8;
+                    color: white;
+                    border: none;
+                    border-radius: 7px;
+                    padding: 10px 16px;
+                    font-weight: 600;
+                }
+                QPushButton:hover {
+                    background-color: #0E58CE;
+                }
+                QPushButton:disabled {
+                    background-color: #A8B7CB;
+                }
+            """)
+
+        for name in secondary_buttons:
+            button = self.find(QPushButton, name)
+            button.setStyleSheet("""
+                QPushButton {
+                    background-color: #EDF4FF;
+                    color: #1769E8;
+                    border: 1px solid #C7DBF7;
+                    border-radius: 7px;
+                    padding: 10px 16px;
+                    font-weight: 600;
+                }
+                QPushButton:hover {
+                    background-color: #DCEBFF;
+                }
+            """)
+
+        # Duomenu lentele
+        table = self.find(QTableWidget, "tableLocalProducts")
+
+        table.setShowGrid(False)
+        table.setAlternatingRowColors(True)
+
+        table.setStyleSheet("""
+            QTableWidget {
+                background-color: #FFFFFF;
+                alternate-background-color: #F5F8FD;
+                color: #17263D;
+                border: 1px solid #DFE7F0;
+                border-radius: 7px;
+                gridline-color: transparent;
+                selection-background-color: #C7DEFF;
+                selection-color: #10243D;
+                font-size: 12px;
+                outline: none;
+            }
+
+            QTableWidget::item {
+                padding: 5px;
+                border: none;
+                margin: 0px;
+            }
+
+            QTableWidget::item:selected {
+                background-color: #C7DEFF;
+                color: #10243D;
+                border: none;
+                margin: 0px;
+            }
+
+            QHeaderView::section {
+                background-color: #EDF3FA;
+                color: #17263D;
+                border: none;
+                border-right: 1px solid #DFE7F0;
+                border-bottom: 1px solid #DFE7F0;
+                padding: 8px;
+                font-weight: bold;
+            }
+        """)
+                # Sekciju pavadinimai
+        for name in ["lblDataListTitle"]:
+            label = self.find(QLabel, name)
+            label.setStyleSheet("""
+                color: #14243C;
+                font-size: 18px;
+                font-weight: bold;
+                background: transparent;
+                border: none;
+            """)
+
+    
+    def setup_settings_page_style(self):
+        # Puslapio antraste
+        title = self.find(QLabel, "lblSettingsTitle")
+        subtitle = self.find(QLabel, "lblSettingsSubtitle")
+
+        title.setStyleSheet("""
+            color: #14243C;
+            font-size: 28px;
+            font-weight: bold;
+            background: transparent;
+        """)
+
+        subtitle.setStyleSheet("""
+            color: #50647D;
+            font-size: 12px;
+            background: transparent;
+        """)
+
+        # Pagrindines korteles
+        for name in [
+            "frameSettingsPaths",
+            "frameSettingsProcessing",
+        ]:
+            frame = self.find(QFrame, name)
+            frame.setStyleSheet("""
+                QFrame {
+                    background-color: #FFFFFF;
+                    border: 1px solid #DCE3ED;
+                    border-radius: 10px;
+                }
+            """)
+
+        # Sekciju pavadinimai
+        for name in [
+            "lblSettingsPathsTitle",
+            "lblSettingsProcessingTitle",
+        ]:
+            label = self.find(QLabel, name)
+            label.setStyleSheet("""
+                color: #14243C;
+                font-size: 18px;
+                font-weight: bold;
+                background: transparent;
+                border: none;
+            """)
+
+        # Lauku pavadinimai
+        for name in [
+            "lblSettingsDataDirectoryCaption",
+            "lblTerritoryCaption",
+        ]:
+            label = self.find(QLabel, name)
+            label.setStyleSheet("""
+                color: #17263D;
+                font-size: 13px;
+                font-weight: 500;
+                background: transparent;
+                border: none;
+            """)
+
+        # Teksto ivesties laukai
+        for name in [
+            "editDataDirectory",
+            "editTerritoryFile",
+        ]:
+            field = self.find(QLineEdit, name)
+            field.setMinimumHeight(38)
+            field.setStyleSheet("""
+                QLineEdit {
+                    background-color: #F8FAFD;
+                    color: #17263D;
+                    border: 1px solid #DCE6F3;
+                    border-radius: 7px;
+                    padding: 8px 12px;
+                    selection-background-color: #C7DEFF;
+                    selection-color: #10243D;
+                }
+
+                QLineEdit:focus {
+                    background-color: #FFFFFF;
+                    border: 1px solid #1769E8;
+                }
+
+                QLineEdit:disabled {
+                    background-color: #EFF2F6;
+                    color: #94A3B8;
+                }
+            """)
+
+        # Antriniai mygtukai
+        for name in [
+            "btnBrowseDataDirectory",
+            "btnBrowseTerritoryFile",
+        ]:
+            button = self.find(QPushButton, name)
+            button.setMinimumHeight(38)
+            button.setStyleSheet("""
+                QPushButton {
+                    background-color: #EDF4FF;
+                    color: #1769E8;
+                    border: 1px solid #C7DBF7;
+                    border-radius: 7px;
+                    padding: 8px 14px;
+                    font-weight: 600;
+                }
+
+                QPushButton:hover {
+                    background-color: #DCEBFF;
+                }
+
+                QPushButton:pressed {
+                    background-color: #C7DEFF;
+                }
+
+                QPushButton:disabled {
+                    background-color: #EFF2F6;
+                    color: #94A3B8;
+                }
+            """)
+
+        # Pagrindinis mygtukas
+        button = self.find(
+            QPushButton, "btnClearTerritoryFile"
+        )
+
+        button.setMinimumHeight(38)
+        button.setStyleSheet("""
+            QPushButton {
+                background-color: #1769E8;
+                color: white;
+                border: none;
+                border-radius: 7px;
+                padding: 8px 14px;
+                font-weight: 600;
+            }
+
+            QPushButton:hover {
+                background-color: #0E58CE;
+            }
+
+            QPushButton:pressed {
+                background-color: #0946A6;
+            }
+
+            QPushButton:disabled {
+                background-color: #A8B7CB;
+            }
+        """)
+
+        # Laikinuju failu valymo parinktis
+        checkbox = self.find(
+            QCheckBox, "chkCleanupTemp"
+        )
+
+        checkbox.setStyleSheet("""
+            QCheckBox {
+                color: #17263D;
+                font-size: 13px;
+                spacing: 10px;
+                background: transparent;
+                border: none;
+            }
+
+            QCheckBox::indicator {
+                width: 18px;
+                height: 18px;
+            }
+
+            QCheckBox::indicator:unchecked {
+                background-color: #FFFFFF;
+                border: 1px solid #B8C7D9;
+                border-radius: 4px;
+            }
+
+            QCheckBox::indicator:checked {
+                background-color: #1769E8;
+                border: 1px solid #1769E8;
+                border-radius: 4px;
+                image: none;
+            }
+        """)
+
+        # Pagalbiniai tekstai
+        for name in [
+            "lblTerritoryHint",
+            "lblCleanupHint",
+        ]:
+            label = self.find(QLabel, name)
+            label.setStyleSheet("""
+                color: #64748B;
+                font-size: 12px;
+                background: transparent;
+                border: none;
+            """)
+
+
+
     def __init__(self, window):
         super().__init__(window)
         self.window = window
@@ -420,7 +849,13 @@ class MainWindowController(QObject):
         self.lbl_product_count = self.find(QLabel, "lblProductCount")
         self.lbl_search_date = self.find(QLabel, "lblSearchDate")
         self.search_table = self.find(QTableWidget, "tableSearchResults")
+        self.search_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
         self.data_table = self.find(QTableWidget, "tableLocalProducts")
+        self.data_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
         self.combo_sort = self.find(QComboBox, "comboSortResults")
         self.lbl_selected_count = self.find(QLabel, "lblSelectedCount")
         self.cleanup_checkbox = self.find(QCheckBox, "chkCleanupTemp")
@@ -431,6 +866,84 @@ class MainWindowController(QObject):
             raise RuntimeError("Nerasti būtini GUI elementai. Patikrink .ui failo objectName reikšmes.")
 
         self.setup_defaults_and_settings()
+                # Navigacijos ikoneles
+        icon_dir = BASE_DIR / "assets" / "icons"
+
+        nav_icons = [
+            (self.btn_nav_search, "search.svg"),
+            (self.btn_nav_data, "database.svg"),
+            (self.btn_nav_settings, "settings.svg"),
+        ]
+
+
+        # Lietuvos konturas soniniame meniu
+        self.lbl_lithuania_map = self.find(
+            QLabel, "lblLithuaniaMap"
+        )
+
+        map_path = BASE_DIR / "assets" / "images" / "lithuania.png"
+
+        
+        if map_path.is_file():
+            pixmap = QPixmap(str(map_path))
+
+            if not pixmap.isNull():
+                # Sukuriame sviesu kontura pagal PNG permatomuma
+                colored = QPixmap(pixmap.size())
+                colored.fill(Qt.GlobalColor.transparent)
+
+                painter = QPainter(colored)
+                painter.drawPixmap(0, 0, pixmap)
+                painter.setCompositionMode(
+                    QPainter.CompositionMode.CompositionMode_SourceIn
+                )
+                painter.fillRect(
+                    colored.rect(),
+                    QColor("#DCEBFF")
+                )
+                painter.end()
+
+                self.lbl_lithuania_map.setPixmap(
+                    colored.scaled(
+                        170, 115,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation
+                    )
+                )
+
+                # Palydovinis baneris paieskos puslapyje
+        banner_frame = self.find(QFrame, "frameSearchBanner")
+
+        banner_path = (
+            BASE_DIR / "assets" / "images" / "satellite_banner.jpg"
+        )
+
+        self.satellite_banner = SatelliteBanner(
+            banner_frame,
+            banner_path
+        )
+
+
+        # Turimu duomenu puslapio dizainas
+        self.setup_data_page_style()
+        self.setup_settings_page_style()
+
+
+
+
+        for button, filename in nav_icons:
+            icon_path = icon_dir / filename
+
+            if icon_path.is_file():
+                button.setIcon(QIcon(str(icon_path)))
+                button.setIconSize(QSize(24, 24))
+        self.pages.currentChanged.connect(
+            self.update_active_navigation
+        )
+
+        self.update_active_navigation(
+            self.pages.currentIndex()
+        )
         self.btn_nav_search.clicked.connect(lambda: self.pages.setCurrentIndex(0))
         self.btn_nav_data.clicked.connect(self.show_data_page)
         self.btn_nav_settings.clicked.connect(self.show_settings_page)
@@ -591,6 +1104,7 @@ class MainWindowController(QObject):
             return
         self.save_settings()
         self.btn_search.setEnabled(False)
+        self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.lbl_product_count.setText("Rasta produktų: —")
         self.lbl_search_date.setText("Tikrinama data: —")
@@ -620,9 +1134,29 @@ class MainWindowController(QObject):
             "search_complete": "Paieška baigta.",
         }
         self.set_status(messages.get(event, event.replace("_", " ").capitalize()))
-        if event == "products_found":
-            self.lbl_product_count.setText(f"Rasta produktų: {details.get('count', 0)}")
+        if event == "search_page":
+            page = details.get("page", 0)
+            count = details.get("count", 0)
+
+            self.lbl_product_count.setText(
+                f"Rasta produktų: {count}"
+            )
+
+            self.lbl_search_date.setText(
+                f"Ieškoma produktų... Gauta puslapių: {page}"
+            )
+
+            self.set_status(
+                f"Copernicus paieška: puslapis {page} | "
+                f"Rasta produktų: {count}"
+            )
+        if event == "searching_products":
+            self.progress.setRange(0, 0)
+
+        elif event == "products_found":
+            self.progress.setRange(0, 100)
             self.progress.setValue(15)
+            self.lbl_product_count.setText(f"Rasta produktų: {details.get('count', 0)}")
         elif event == "coverage_calculated":
             self.progress.setValue(30)
         elif event == "checking_clouds":
