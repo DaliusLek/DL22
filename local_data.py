@@ -159,9 +159,12 @@ def get_downloaded_dates():
             0
         )
 
+        validation_complete = metadata.get("validated", False)
+        cleanup_complete = metadata.get("cleanup_complete", False)
+
         download_complete = (
-            selected_products > 0
-            and zip_count >= selected_products
+            (selected_products > 0 and zip_count >= selected_products)
+            or (cleanup_complete and validation_complete)
         )
 
         extract_complete = (
@@ -172,12 +175,13 @@ def get_downloaded_dates():
         process_complete = (
             processed_count
             == len(EXPECTED_RASTERS)
+            and validation_complete
         )
 
-        validation_complete = metadata.get(
-            "validated",
-            False
-        )
+        # validation_complete = metadata.get(
+        #     "validated",
+        #     False
+        # )
 
         metadata["zip_count"] = zip_count
         metadata["safe_count"] = safe_count

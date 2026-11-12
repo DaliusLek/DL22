@@ -2,8 +2,8 @@
   "start_date": "2026-05-01",
   "end_date": "2026-06-01",
   "min_coverage": 80,
-  "max_cloud": 70,
+  "max_cloud": 21,
   "data_directory": "C:/Users/daliu/Desktop/New",
-  "territory_file": "",
+  "territory_file": "C:/Users/daliu/Desktop/EUROPA/TestLVSklyp.gpkg",
   "cleanup_temp": true
 }

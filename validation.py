@@ -1,6 +1,7 @@
 import os
 
 from qgis.core import QgsRasterLayer
+from raster_processing import get_target_crs, aoi_signature
 
 # from config import DOWNLOAD_BASE_DIR
 import config
@@ -45,7 +46,7 @@ def format_size(size_bytes):
     return f"{gb:.2f} GB"
 
 
-def validate_raster(file_path):
+def validate_raster(file_path, expected_crs):
 
     result = {
         "exists": False,
@@ -83,13 +84,12 @@ def validate_raster(file_path):
     result["width"] = layer.width()
     result["height"] = layer.height()
 
-    if result["crs"] != "EPSG:32635":
+    if result["crs"] != expected_crs:
 
-        result["error"] = (
-            f"Blogas CRS: {result['crs']}"
+        print(
+            f"[INFO] Rasterio CRS: {result['crs']}, "
+            f"rekomenduojamas CRS: {expected_crs}"
         )
-
-        return result
 
     if result["width"] <= 0 or result["height"] <= 0:
 
@@ -97,16 +97,48 @@ def validate_raster(file_path):
 
         return result
 
+    
     if result["size"] <= 0:
-
         result["error"] = "Tuščias failas"
+        return result
 
+    signature_path = file_path + ".aoi.sha256"
+
+    if not os.path.isfile(signature_path):
+        result["error"] = (
+            "Nerastas teritorijos identifikatorius. "
+            "Rastrą reikia apdoroti iš naujo."
+        )
+        return result
+
+    try:
+        with open(signature_path, "r", encoding="utf-8") as file:
+            saved_signature = file.read().strip()
+    except OSError as error:
+        result["error"] = f"Nepavyko nuskaityti AOI identifikatoriaus: {error}"
+        return result
+
+    expected_signature = aoi_signature(expected_crs)
+
+    if saved_signature != expected_signature:
+        result["error"] = (
+            "Rastras priklauso kitai teritorijai. "
+            "Reikia apdoroti iš naujo."
+        )
         return result
 
     return result
 
 
+
 def validate_processed_rasters(date):
+
+    try:
+        expected_crs = get_target_crs()
+        print(f"Tikrinamas teritorijos CRS: {expected_crs}")
+    except Exception as error:
+        print(f"Nepavyko nustatyti teritorijos CRS: {error}")
+        return False
 
     processed_dir = os.path.join(
         config.DOWNLOAD_BASE_DIR,
@@ -139,7 +171,8 @@ def validate_processed_rasters(date):
         )
 
         result = validate_raster(
-            file_path
+            file_path,
+            expected_crs
         )
 
         if (

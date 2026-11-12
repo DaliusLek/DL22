@@ -22,6 +22,25 @@ def prepare_date_download(
 
     selected_date = selected["date"]
 
+    from dataset_paths import geometry_id, get_dataset_dir, get_dataset_id
+    import config
+
+    territory_hash = geometry_id(geometry)
+
+    territory_name = "Teritorija"
+
+    dataset_dir = get_dataset_dir(
+        config.DOWNLOAD_BASE_DIR,
+        selected_date,
+        territory_name,
+        territory_hash
+    )
+
+    dataset_id = get_dataset_id(
+        selected_date,
+        territory_hash
+    )
+
     analyse_products(
         products,
         selected_date,
@@ -49,6 +68,10 @@ def prepare_date_download(
         "selected": selected,
         "selected_products": selected_products,
         "downloads": downloads,
+        "dataset_id": dataset_id,
+        "dataset_dir": str(dataset_dir),
+        "geometry_hash": territory_hash,
+        "geometry": geometry,
     }
 
 
@@ -81,6 +104,11 @@ def start_date_download(
     selected_date = download_plan["date"]
     downloads = download_plan["downloads"]
 
+    from dataset_paths import save_dataset_aoi
+
+    dataset_dir = download_plan["dataset_dir"]
+    geometry = download_plan["geometry"]
+
     if cancel_control is not None and cancel_control.is_cancelled():
         return {
             "directory": None,
@@ -92,6 +120,14 @@ def start_date_download(
             "cancelled": True,
             "deleted": [],
         }
+
+    aoi_path = save_dataset_aoi(
+        dataset_dir,
+        geometry
+    )
+
+    print(f"Duomenų rinkinys: {download_plan['dataset_id']}")
+    print(f"Teritorijos kopija: {aoi_path}")
 
     token = get_download_token(
         username=username,

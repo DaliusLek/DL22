@@ -1,213 +1,119 @@
-import os
+
+from pathlib import Path
+import json
 import shutil
-# from config import DOWNLOAD_BASE_DIR
-import config
 
-def format_size(size_bytes):
-    gb = size_bytes / (1024 ** 3)
-
-    if gb >= 1:
-        return f"{gb:.2f} GB"
-
-    mb = size_bytes / (1024 ** 2)
-    return f"{mb:.1f} MB"
+from local_data import EXPECTED_RASTERS
 
 
-def get_path_size(path):
-    if not os.path.exists(path):
-        return 0
+def cleanup_processed_date(date, data_dir):
+    """
+    Pašalina datos ZIP ir SAFE tik po sėkmingo
+    validavimo. Galutiniai rastrai ir metadata lieka.
+    """
+    root = Path(data_dir).resolve()
+    date_dir = (root / date).resolve()
 
-    if os.path.isfile(path):
-        return os.path.getsize(path)
+    # Apsauga nuo netinkamo datos katalogo
+    if (
+        date_dir.parent != root
+        or date_dir == root
+        or not date_dir.is_dir()
+    ):
+        raise RuntimeError(
+            f"Nesaugus arba neegzistuojantis datos katalogas: {date_dir}"
+        )
 
-    total_size = 0
+    metadata_path = date_dir / "metadata.json"
+    processed_dir = date_dir / "processed"
 
-    for root, dirs, files in os.walk(path):
-        for file in files:
-            file_path = os.path.join(root, file)
+    if not metadata_path.is_file():
+        raise RuntimeError("Nerastas metadata.json")
 
-            try:
-                total_size += os.path.getsize(file_path)
-            except OSError:
-                pass
+    with metadata_path.open(encoding="utf-8") as f:
+        metadata = json.load(f)
 
-    return total_size
+    if metadata.get("validated") is not True:
+        raise RuntimeError(
+            "Valymas neleidžiamas: nėra patvirtinto validavimo."
+        )
 
+    if not processed_dir.is_dir():
+        raise RuntimeError("Nerastas processed katalogas.")
 
-def get_cleanup_info(date):
-    date_dir = os.path.join(config.DOWNLOAD_BASE_DIR, date)
-    processed_dir = os.path.join(date_dir, "processed")
+    missing = [
+        name for name in EXPECTED_RASTERS
+        if not (processed_dir / name).is_file()
+        or (processed_dir / name).stat().st_size == 0
+    ]
 
+    if missing:
+        raise RuntimeError(
+            "Trūksta galutinių rastrų: "
+            + ", ".join(missing)
+        )
+
+    # Iš pradžių sudarome tikslų šalinamų failų sąrašą.
     zip_files = [
-        os.path.join(date_dir, file)
-        for file in os.listdir(date_dir)
-        if file.lower().endswith(".zip")
+        p for p in date_dir.iterdir()
+        if p.is_file()
+        and not p.is_symlink()
+        and p.suffix.lower() == ".zip"
     ]
 
     safe_dirs = [
-        os.path.join(date_dir, folder)
-        for folder in os.listdir(date_dir)
-        if folder.endswith(".SAFE")
-        and os.path.isdir(os.path.join(date_dir, folder))
+        p for p in date_dir.iterdir()
+        if p.is_dir()
+        and not p.is_symlink()
+        and p.name.upper().endswith(".SAFE")
     ]
 
-    temp_dir = os.path.join(processed_dir, "temp_reprojected")
-    vrt_dir = os.path.join(processed_dir, "vrt")
+    deleted_files = 0
+    deleted_folders = 0
+    freed_bytes = 0
+    errors = []
 
-    zip_size = sum(get_path_size(path) for path in zip_files)
-    safe_size = sum(get_path_size(path) for path in safe_dirs)
-    temp_size = get_path_size(temp_dir)
-    vrt_size = get_path_size(vrt_dir)
+    for path in zip_files:
+        try:
+            size = path.stat().st_size
+            path.unlink()
+            freed_bytes += size
+            deleted_files += 1
+        except OSError as exc:
+            errors.append(f"{path.name}: {exc}")
+
+    for path in safe_dirs:
+        try:
+            size = sum(
+                p.stat().st_size
+                for p in path.rglob("*")
+                if p.is_file() and not p.is_symlink()
+            )
+            shutil.rmtree(path)
+            freed_bytes += size
+            deleted_folders += 1
+        except OSError as exc:
+            errors.append(f"{path.name}: {exc}")
+
+
+    if not errors:
+        metadata["cleanup_complete"] = True
+
+        temp_path = metadata_path.with_suffix(".json.tmp")
+
+        with temp_path.open("w", encoding="utf-8") as f:
+            json.dump(
+                metadata,
+                f,
+                indent=4,
+                ensure_ascii=False
+            )
+
+        temp_path.replace(metadata_path)
 
     return {
-        "zip_files": zip_files,
-        "safe_dirs": safe_dirs,
-        "temp_dir": temp_dir,
-        "vrt_dir": vrt_dir,
-        "zip_size": zip_size,
-        "safe_size": safe_size,
-        "temp_size": temp_size,
-        "vrt_size": vrt_size,
+        "zip_deleted": deleted_files,
+        "safe_deleted": deleted_folders,
+        "freed_bytes": freed_bytes,
+        "errors": errors,
     }
-
-
-def delete_file(file_path):
-    try:
-        if os.path.isfile(file_path):
-            os.remove(file_path)
-            return True
-    except Exception as error:
-        print(f"Nepavyko ištrinti failo:")
-        print(file_path)
-        print(error)
-
-    return False
-
-
-def delete_directory(directory):
-    try:
-        if os.path.isdir(directory):
-            shutil.rmtree(directory)
-            return True
-    except Exception as error:
-        print(f"Nepavyko ištrinti katalogo:")
-        print(directory)
-        print(error)
-
-    return False
-
-
-def cleanup_date(date, full_cleanup=False):
-    info = get_cleanup_info(date)
-
-    before_free = shutil.disk_usage(config.DOWNLOAD_BASE_DIR).free
-
-    print()
-    print("==============================================")
-    print("DUOMENŲ VALYMAS")
-    print("==============================================")
-    print(f"Data: {date}")
-    print()
-
-    if os.path.isdir(info["temp_dir"]):
-        print(
-            f"Šalinamas temp_reprojected "
-            f"({format_size(info['temp_size'])})..."
-        )
-        delete_directory(info["temp_dir"])
-
-    if os.path.isdir(info["vrt_dir"]):
-        print(
-            f"Šalinamas VRT katalogas "
-            f"({format_size(info['vrt_size'])})..."
-        )
-        delete_directory(info["vrt_dir"])
-
-    if full_cleanup:
-        print()
-        print("Šalinami pradiniai duomenys...")
-
-        for zip_file in info["zip_files"]:
-            delete_file(zip_file)
-
-        for safe_dir in info["safe_dirs"]:
-            delete_directory(safe_dir)
-
-    after_free = shutil.disk_usage(config.DOWNLOAD_BASE_DIR).free
-    freed = max(0, after_free - before_free)
-
-    print()
-    print("----------------------------------------------")
-    print(f"Atlaisvinta vietos: {format_size(freed)}")
-    print("----------------------------------------------")
-
-    return True
-
-
-def cleanup_menu(date):
-    info = get_cleanup_info(date)
-
-    temporary_size = (
-        info["temp_size"]
-        + info["vrt_size"]
-    )
-
-    full_size = (
-        temporary_size
-        + info["zip_size"]
-        + info["safe_size"]
-    )
-
-    print()
-    print("==============================================")
-    print("APDOROJIMAS BAIGTAS IR PATIKRINTAS")
-    print("==============================================")
-    print(f"Data: {date}")
-    print()
-    print("Galimi valymo variantai:")
-    print()
-    print(
-        f"1 - Išvalyti tik laikinus failus "
-        f"(~{format_size(temporary_size)})"
-    )
-    print("    - temp_reprojected")
-    print("    - vrt")
-    print()
-    print(
-        f"2 - Pilnas valymas "
-        f"(~{format_size(full_size)})"
-    )
-    print("    - ZIP")
-    print("    - SAFE")
-    print("    - temp_reprojected")
-    print("    - vrt")
-    print()
-    print("0 - Nieko netrinti")
-    print()
-
-    choice = input("Pasirinkimas: ").strip()
-
-    if choice == "1":
-        cleanup_date(date, full_cleanup=False)
-
-    elif choice == "2":
-        print()
-        print("DĖMESIO!")
-        print("Bus pašalinti ir originalūs ZIP bei SAFE duomenys.")
-        print("Liks tik galutiniai apdoroti rasteriai.")
-        print()
-
-        confirmation = input(
-            "Tikrai atlikti pilną valymą? (taip/ne): "
-        ).strip().lower()
-
-        if confirmation in ["taip", "t", "yes", "y"]:
-            cleanup_date(date, full_cleanup=True)
-        else:
-            print("Valymas atšauktas.")
-
-    elif choice == "0":
-        print("Failai palikti.")
-
-    else:
-        print("Neteisingas pasirinkimas.")

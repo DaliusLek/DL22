@@ -13,7 +13,12 @@ import traceback
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal, Slot, QFile, QUrl, QDate, QSignalBlocker, Qt, QSize, QEvent
+# from PySide6.QtCore import QObject, QThread, Signal, Slot, QFile, QUrl, QDate, QSignalBlocker, Qt, QSize, QEvent
+from PySide6.QtCore import (
+    QObject, QThread, Signal, Slot, QFile, QUrl,
+    QDate, QSignalBlocker, Qt, QSize, QEvent,
+    QTimer, QElapsedTimer
+)
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QColor, QLinearGradient
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import (
@@ -60,8 +65,8 @@ def apply_backend_settings(settings):
     _set_existing_attrs(config, ("MAX_CLOUD_OVER_LT",), max_cloud)
     if data_dir:
         _set_existing_attrs(config, ("DOWNLOAD_BASE_DIR", "DOWNLOAD_DIR", "DATA_DIRECTORY"), data_dir)
-    if territory:
-        _set_existing_attrs(config, ("AOI_FILE", "TERRITORY_FILE"), territory)
+    # if territory:
+    #     _set_existing_attrs(config, ("AOI_FILE", "TERRITORY_FILE"), territory)
 
     # Kai kiti moduliai naudoja `from config import ...`, pakeičiame ir jų lokalias reikšmes.
     for module_name, module in list(sys.modules.items()):
@@ -75,8 +80,8 @@ def apply_backend_settings(settings):
         _set_existing_attrs(module, ("MAX_CLOUD_OVER_LT",), max_cloud)
         if data_dir:
             _set_existing_attrs(module, ("DOWNLOAD_BASE_DIR", "DOWNLOAD_DIR", "DATA_DIRECTORY"), data_dir)
-        if territory:
-            _set_existing_attrs(module, ("AOI_FILE", "TERRITORY_FILE"), territory)
+        # if territory:
+        #     _set_existing_attrs(module, ("AOI_FILE", "TERRITORY_FILE"), territory)
 
 
 def call_search(settings, progress_callback):
@@ -384,6 +389,158 @@ class DownloadWorker(QObject):
         finally:
             # Slaptažodžio nebesaugome ilgiau nei reikia.
             self.password = None
+            self.finished.emit()
+
+
+class ProcessingWorker(QObject):
+    progress = Signal(int, str, str)
+    log = Signal(str)
+    succeeded = Signal(object)
+    failed = Signal(str)
+    finished = Signal()
+
+    def __init__(
+        self, date_text, data_dir,
+        territory_file, cleanup_temp
+    ):
+        super().__init__()
+        self.date_text = date_text
+        self.data_dir = data_dir
+        self.territory_file = territory_file
+        self.cleanup_temp = cleanup_temp
+
+    @Slot()
+    def run(self):
+        try:
+            from extract import extract_products
+            import qgis_runner
+
+            date_text = self.date_text
+
+            # 1. Išarchyvavimas
+            self.progress.emit(
+                5, "Išarchyvavimas",
+                "Ruošiami Sentinel-2 produktai"
+            )
+            self.log.emit(
+                f"[START] Išarchyvuojami {date_text} produktai"
+            )
+
+            extraction = extract_products(date_text)
+
+            self.log.emit(
+                f"[OK] ZIP failų: {extraction['total']}, "
+                f"išarchyvuota: {extraction['extracted']}, "
+                f"praleista: {extraction['skipped']}"
+            )
+
+            # 2. QGIS apdorojimas
+            self.progress.emit(
+                15, "QGIS apdorojimas",
+                "Apdorojami ir apkarpomi rastrai"
+            )
+            self.log.emit("[START] Paleidžiamas QGIS apdorojimas")
+
+            process_fn = getattr(
+                qgis_runner, "run_qgis_processing", None
+            )
+
+            if not callable(process_fn):
+                raise RuntimeError(
+                    "Nerasta run_qgis_processing funkcija."
+                )
+
+            process_result = process_fn(
+                date_text,
+                data_dir=self.data_dir,
+                territory_file=self.territory_file
+            )
+
+            if process_result is False:
+                raise RuntimeError("QGIS apdorojimas nepavyko.")
+
+            self.log.emit("[OK] QGIS apdorojimas baigtas")
+
+            # 3. Validavimas
+            self.progress.emit(
+                90, "Validavimas",
+                "Tikrinami sugeneruoti rastrai"
+            )
+            self.log.emit("[START] Paleidžiamas validavimas")
+
+            validate_fn = getattr(
+                qgis_runner, "run_qgis_validation", None
+            )
+
+            if not callable(validate_fn):
+                raise RuntimeError(
+                    "Nerasta run_qgis_validation funkcija."
+                )
+
+            validation_result = validate_fn(
+                date_text,
+                data_dir=self.data_dir,
+                territory_file=self.territory_file
+            )
+
+            if validation_result is not True:
+                raise RuntimeError("Rastrų validavimas nepavyko.")
+
+            self.log.emit("[OK] Validavimas baigtas")
+
+
+            # 4. Automatinis valymas
+            cleanup_result = None
+
+            if self.cleanup_temp:
+                if self.territory_file:
+                    self.log.emit(
+                        "[SKIP] Automatinis valymas praleistas: "
+                        "teritorijų katalogai dar neatskirti."
+                    )
+                else:
+                    from cleanup import cleanup_processed_date
+
+                    self.progress.emit(
+                        95, "Valymas",
+                        "Šalinami pradiniai duomenys"
+                    )
+
+                    self.log.emit(
+                        "[START] Šalinami ZIP ir SAFE"
+                    )
+
+                    cleanup_result = cleanup_processed_date(
+                        self.date_text,
+                        self.data_dir
+                    )
+
+                    self.log.emit(
+                        f"[OK] Pašalinta ZIP: "
+                        f"{cleanup_result['zip_deleted']}, "
+                        f"SAFE: {cleanup_result['safe_deleted']}"
+                    )
+
+                    for error in cleanup_result["errors"]:
+                        self.log.emit(f"[WARNING] {error}")
+
+
+            self.progress.emit(
+                100, "Baigta",
+                "Visi apdorojimo etapai užbaigti"
+            )
+
+            self.succeeded.emit({
+                "date": date_text,
+                "extraction": extraction
+            })
+
+        except Exception as exc:
+            self.failed.emit(
+                f"{exc}\n\n{traceback.format_exc()}"
+            )
+
+        finally:
             self.finished.emit()
 
 
@@ -822,6 +979,11 @@ class MainWindowController(QObject):
         self.window = window
         self.search_thread = self.search_worker = None
         self.download_thread = self.download_worker = None
+        self.processing_thread = None
+        self.processing_worker = None
+        self.processing_elapsed = QElapsedTimer()
+        self.processing_timer = QTimer(self)
+        self.processing_timer.timeout.connect(self.update_processing_elapsed)
         self.search_thread = self.search_worker = None
         self.last_search = None
         self.results = []
@@ -839,6 +1001,18 @@ class MainWindowController(QObject):
         self.btn_browse_territory = self.find(QPushButton, "btnBrowseTerritoryFile")
         self.btn_clear_territory = self.find(QPushButton, "btnClearTerritoryFile")
         self.btn_process = self.find(QPushButton, "btnProcessSelected")
+        # Apdorojimo skydelio elementai
+        self.processing_frame = self.find(QFrame, "frameProcessingProgress")
+        self.processing_bar = self.find(QProgressBar, "progressProcessing")
+        self.processing_status = self.find(QLabel, "lblProcessingStatus")
+        self.processing_date = self.find(QLabel, "lblProcessingDate")
+        self.processing_stage = self.find(QLabel, "lblProcessingStage")
+        self.processing_layer = self.find(QLabel, "lblProcessingLayer")
+        self.processing_percent = self.find(QLabel, "lblProcessingPercent")
+        self.processing_layers = self.find(QLabel, "lblProcessingLayers")
+        self.processing_elapsed_label = self.find(QLabel, "lblProcessingElapsed")
+        self.processing_logs = self.find(QPlainTextEdit, "txtProcessingLogs")
+        self.btn_processing_logs = self.find(QPushButton, "btnProcessingLogs")
         self.edit_data_dir = self.find(QLineEdit, "editDataDirectory")
         self.edit_territory = self.find(QLineEdit, "editTerritoryFile")
         self.date_start = self.find(QDateEdit, "dateStart")
@@ -927,6 +1101,25 @@ class MainWindowController(QObject):
         # Turimu duomenu puslapio dizainas
         self.setup_data_page_style()
         self.setup_settings_page_style()
+        # Pradinė apdorojimo skydelio būsena
+        if self.processing_frame is None:
+            raise RuntimeError(
+                "Nerastas frameProcessingProgress. "
+                "Patikrink, ar įkeltas atnaujintas main_window.ui."
+            )
+
+        self.processing_frame.hide()
+
+        self.processing_bar.setRange(0, 100)
+        self.processing_bar.setValue(0)
+
+        self.processing_logs.setReadOnly(True)
+        self.processing_logs.document().setMaximumBlockCount(2000)
+        self.processing_logs.hide()
+
+        self.btn_processing_logs.clicked.connect(
+            self.toggle_processing_logs
+        )
 
 
 
@@ -1472,14 +1665,54 @@ class MainWindowController(QObject):
             self.clear_highlight(self.edit_data_dir)
             self.set_status(f"Duomenų katalogas nustatytas: {folder}")
 
+    
+    
     def choose_territory_file(self):
-        path, _ = QFileDialog.getOpenFileName(self.window, "Pasirinkti teritorijos failą", "",
-            "Vektoriniai failai (*.gpkg *.geojson *.json *.shp);;Visi failai (*.*)")
-        if path and self.edit_territory:
-            self.edit_territory.setText(path)
-            self.save_settings()
-            self.clear_highlight(self.edit_territory)
-            self.set_status("Teritorijos failas pasirinktas. Jis bus perduotas esamiems AOI nustatymams.")
+        path, _ = QFileDialog.getOpenFileName(
+            self.window,
+            "Pasirinkti teritorijos failą",
+            "",
+            "Vektoriniai failai (*.gpkg *.geojson *.json *.shp)"
+        )
+
+        if not path:
+            return
+
+        try:
+            from aoi import load_aoi, get_aoi_info
+
+            # Patikriname ir konvertuojame geometrija
+            load_aoi(path)
+
+            # Gauname informacija apie faila
+            info = get_aoi_info(path)
+
+        except Exception as error:
+            QMessageBox.warning(
+                self.window,
+                "Netinkamas teritorijos failas",
+                f"Nepavyko ikelti teritorijos:\n\n{error}"
+            )
+            return
+
+        self.edit_territory.setText(path)
+        self.save_settings()
+
+        QMessageBox.information(
+            self.window,
+            "Teritorija ikelta",
+            f"Failas: {Path(path).name}\n"
+            f"Sklypu skaicius: {info['polygon_count']}\n"
+            f"Pradinis CRS: {info['crs']}\n"
+            f"Paieskos CRS: {info['target_crs']}\n\n"
+            "Teritorija parengta Sentinel-2 paieskai."
+        )
+
+        self.set_status(
+            f"Teritorija ikelta: {Path(path).name}"
+        )
+
+
 
     def clear_territory_file(self):
         if self.edit_territory:
@@ -1534,7 +1767,117 @@ class MainWindowController(QObject):
     #     except Exception as exc:
     #         QMessageBox.critical(self.window, "Apdorojimo klaida", f"Nepavyko paleisti apdorojimo:\n{exc}\n\n{traceback.format_exc()}")
 
+
+
+    def toggle_processing_logs(self):
+        visible = not self.processing_logs.isVisible()
+        self.processing_logs.setVisible(visible)
+
+        self.btn_processing_logs.setText(
+            "Slėpti žurnalą" if visible
+            else "Rodyti žurnalą"
+        )
+
+    def update_processing_elapsed(self):
+        seconds = self.processing_elapsed.elapsed() // 1000
+        minutes, seconds = divmod(seconds, 60)
+        hours, minutes = divmod(minutes, 60)
+
+        self.processing_elapsed_label.setText(
+            f"Praėjęs laikas: "
+            f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+        )
+
+    @Slot(int, str, str)
+    def on_processing_progress(self, percent, stage, detail):
+        self.processing_bar.setValue(percent)
+        self.processing_percent.setText(f"{percent}%")
+        self.processing_stage.setText(stage)
+        self.processing_layer.setText(detail)
+        self.processing_status.setText("Vykdoma")
+
+        self.set_status(f"{stage}: {detail}")
+
+    @Slot(str)
+    def on_processing_log(self, message):
+        self.processing_logs.appendPlainText(message)
+
+        scrollbar = self.processing_logs.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+    @Slot(object)
+    def on_processing_success(self, result):
+        self.processing_timer.stop()
+
+        self.processing_bar.setValue(100)
+        self.processing_percent.setText("100%")
+        self.processing_status.setText("Sėkmingai baigta")
+        self.processing_stage.setText("Apdorojimas baigtas")
+        self.processing_layer.setText(
+            "Visi etapai sėkmingai užbaigti"
+        )
+        self.processing_layers.setText("Validacija sėkminga")
+
+        self.on_processing_log(
+            "[SUCCESS] Visi apdorojimo etapai baigti"
+        )
+
+        self.refresh_data()
+
+        extraction = result["extraction"]
+
+        QMessageBox.information(
+            self.window,
+            "Apdorojimas baigtas",
+            f"Data: {result['date']}\n\n"
+            f"ZIP failų: {extraction['total']}\n"
+            f"Išarchyvuota: {extraction['extracted']}\n"
+            f"Praleista: {extraction['skipped']}\n\n"
+            "QGIS apdorojimas ir validavimas baigti."
+        )
+
+    @Slot(str)
+    def on_processing_error(self, message):
+        self.processing_timer.stop()
+
+        self.processing_status.setText("Klaida")
+        self.processing_stage.setText(
+            "Apdorojimas nepavyko"
+        )
+
+        self.on_processing_log(
+            f"[ERROR] {message}"
+        )
+
+        self.refresh_data()
+
+        QMessageBox.critical(
+            self.window,
+            "Apdorojimo klaida",
+            message
+        )
+
+    @Slot()
+    def on_processing_finished(self):
+        if self.processing_thread:
+            self.processing_thread.deleteLater()
+
+        self.processing_thread = None
+        self.processing_worker = None
+
+        self.btn_process.setEnabled(True)
+        self.processing_timer.stop()
+
+
+    
     def process_selected(self):
+        # Neleidžiame paleisti dviejų apdorojimų vienu metu
+        if (
+            self.processing_thread is not None
+            and self.processing_thread.isRunning()
+        ):
+            return
+
         selected = (
             self.data_table.selectionModel().selectedRows()
             if self.data_table else []
@@ -1548,94 +1891,108 @@ class MainWindowController(QObject):
             )
             return
 
-        date_text = self.data_table.item(selected[0].row(), 1).text()
-        print("PASIRINKTA DATA:", repr(date_text))
+        date_text = self.data_table.item(
+            selected[0].row(), 1
+        ).text()
 
-        try:
-            # apply_backend_settings(self.current_settings())
+        settings = self.current_settings()
 
-            settings = self.current_settings()
-            apply_backend_settings(settings)
+        data_dir = (
+            settings.get("data_directory", "").strip()
+            or str(config.DOWNLOAD_BASE_DIR)
+        )
 
-            data_dir = settings.get("data_directory", "").strip()
+        data_dir = os.path.normpath(data_dir)
 
-            if not data_dir:
-                data_dir = str(config.DOWNLOAD_BASE_DIR)
+        territory_file = (
+            settings.get("territory_file", "").strip()
+            or None
+        )
 
-            data_dir = os.path.normpath(data_dir)
-
-            from extract import extract_products
-            import qgis_runner
-
-            self.set_status(f"Išarchyvuojami {date_text} produktai…")
-
-
-            print("GUI data_directory:", repr(data_dir))
-            print("Data folder:", repr(os.path.join(data_dir, date_text)))
-            print("Folder exists:", os.path.isdir(os.path.join(data_dir, date_text)))
-            # 1. Išarchyvuojame ZIP failus į .SAFE aplankus.
-            extraction = extract_products(date_text)
-
-            self.set_status(f"Vykdomas QGIS apdorojimas: {date_text}…")
-
-            # 2. Apdorojame rastrus.
-            process_fn = getattr(qgis_runner, "run_qgis_processing", None)
-            if not callable(process_fn):
-                raise RuntimeError(
-                    "Nerasta qgis_runner.run_qgis_processing funkcija."
-                )
-
-            # process_result = process_fn(date_text)
-            process_result = process_fn(date_text, data_dir=data_dir)
-
-            if process_result is False:
-                raise RuntimeError(
-                    "QGIS apdorojimas nepavyko. Patikrink konsolės klaidas."
-                )
-
-            self.set_status(f"Tikrinami {date_text} rezultatai…")
-
-            # 3. Patikriname sugeneruotus rastrus.
-            validate_fn = getattr(qgis_runner, "run_qgis_validation", None)
-            if not callable(validate_fn):
-                raise RuntimeError(
-                    "Nerasta qgis_runner.run_qgis_validation funkcija."
-                )
-
-            # validation_result = validate_fn(date_text, )
-            validation_result = validate_fn(date_text, data_dir=data_dir)
-
-            if validation_result is False:
-                raise RuntimeError(
-                    "Rezultatų validacija nepavyko. Patikrink QGIS klaidas."
-                )
-
-            self.refresh_data()
-
-            QMessageBox.information(
+        if territory_file and not os.path.isfile(territory_file):
+            QMessageBox.warning(
                 self.window,
-                "Apdorojimas baigtas",
-                f"Data: {date_text}\n\n"
-                f"ZIP failų: {extraction['total']}\n"
-                f"Naujai išarchyvuota: {extraction['extracted']}\n"
-                f"Jau išarchyvuota: {extraction['skipped']}\n\n"
-                "QGIS apdorojimo ir validacijos funkcijos baigė darbą.\n"
-                "Patikrink duomenų lentelėje, ar rezultatai pažymėti kaip apdoroti."
+                "Teritorijos failas",
+                "Pasirinktas teritorijos failas neegzistuoja."
             )
+            return
 
-            self.set_status(f"Apdorojimo grandinė baigta: {date_text}")
+        # Konfigūraciją atnaujiname prieš paleisdami giją
+        apply_backend_settings(settings)
 
-        except Exception as exc:
-            self.refresh_data()
-            self.set_status(f"Apdorojimas nepavyko: {date_text}")
+        # Paruošiame skydelį
+        self.processing_frame.show()
+        self.processing_bar.setValue(0)
+        self.processing_percent.setText("0%")
+        self.processing_status.setText("Pradedama")
+        self.processing_date.setText(f"Data: {date_text}")
+        self.processing_stage.setText("Ruošiama")
+        self.processing_layer.setText(
+            "Inicijuojamas apdorojimas"
+        )
+        self.processing_layers.setText(
+            "Laukiama QGIS rezultatų"
+        )
+        self.processing_logs.clear()
+        self.processing_logs.hide()
+        self.btn_processing_logs.setText("Rodyti žurnalą")
 
-            QMessageBox.critical(
-                self.window,
-                "Apdorojimo klaida",
-                f"Nepavyko apdoroti datos {date_text}:\n\n"
-                f"{exc}\n\n"
-                f"{traceback.format_exc()}"
-            )
+        self.processing_elapsed.start()
+        self.processing_timer.start(1000)
+        self.update_processing_elapsed()
+
+        self.btn_process.setEnabled(False)
+
+        # Sukuriame atskirą giją
+        self.processing_thread = QThread(self.window)
+
+        self.processing_worker = ProcessingWorker(
+            date_text,
+            data_dir,
+            territory_file,
+            settings.get("cleanup_temp", False)
+        )
+
+        self.processing_worker.moveToThread(
+            self.processing_thread
+        )
+
+        # Darbinė gija
+        self.processing_thread.started.connect(
+            self.processing_worker.run
+        )
+
+        # Progreso signalai
+        self.processing_worker.progress.connect(
+            self.on_processing_progress
+        )
+        self.processing_worker.log.connect(
+            self.on_processing_log
+        )
+        self.processing_worker.succeeded.connect(
+            self.on_processing_success
+        )
+        self.processing_worker.failed.connect(
+            self.on_processing_error
+        )
+
+        # Gijos užbaigimas
+        self.processing_worker.finished.connect(
+            self.processing_thread.quit
+        )
+        self.processing_thread.finished.connect(
+            self.processing_worker.deleteLater
+        )
+        self.processing_thread.finished.connect(
+            self.on_processing_finished
+        )
+
+        self.processing_thread.start()
+
+        self.set_status(
+            f"Pradėtas {date_text} apdorojimas"
+        )
+
 
 
 

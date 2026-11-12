@@ -29,7 +29,7 @@ QGIS_PYTHON_PATH = os.path.join(
 )
 
 
-def run_qgis_processing(date, data_dir=None):
+def run_qgis_processing(date, data_dir=None, territory_file=None):
 
     if not os.path.exists(QGIS_PYTHON):
 
@@ -78,6 +78,11 @@ def run_qgis_processing(date, data_dir=None):
 
     if data_dir:
         env["SENTINEL_DOWNLOAD_BASE_DIR"] = os.path.abspath(data_dir)
+
+    if territory_file:
+        env["SENTINEL_AOI_FILE"] = os.path.abspath(territory_file)
+    else:
+        env.pop("SENTINEL_AOI_FILE", None)
 
     env["PYTHONHOME"] = PYTHON_HOME
     env["QGIS_PREFIX_PATH"] = QGIS_PREFIX
@@ -212,7 +217,7 @@ def run_qgis_processing(date, data_dir=None):
 
         return False
 
-def run_qgis_validation(date, data_dir=None):
+def run_qgis_validation(date, data_dir=None, territory_file=None):
 
     if not os.path.exists(QGIS_PYTHON):
         print("KLAIDA: QGIS Python nerastas.")
@@ -231,6 +236,11 @@ def run_qgis_validation(date, data_dir=None):
 
     if data_dir:
         env["SENTINEL_DOWNLOAD_BASE_DIR"] = os.path.abspath(data_dir)
+
+    if territory_file:
+        env["SENTINEL_AOI_FILE"] = os.path.abspath(territory_file)
+    else:
+        env.pop("SENTINEL_AOI_FILE", None)
 
     env["PYTHONHOME"] = PYTHON_HOME
     env["QGIS_PREFIX_PATH"] = QGIS_PREFIX
@@ -298,10 +308,11 @@ def run_qgis_validation(date, data_dir=None):
 
         if result.returncode == 0:
 
-            set_validation_status(
-                date,
-                True
-            )
+            saved = set_validation_status(date,True)
+
+            if not saved:
+                print("KLAIDA: nepavyko išsaugoti validavimo būsenos.")
+                return False
 
             print("Patikra baigta sėkmingai.")
             print("Validacijos statusas išsaugotas.")

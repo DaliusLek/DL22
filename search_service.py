@@ -16,7 +16,7 @@ class SearchServiceError(Exception):
     pass
 
 
-def run_search(progress=None):
+def run_search(progress=None, territory_file=None):
     """
     Vykdo Sentinel-2 paieska ir debesuotumo skaiciavima.
 
@@ -30,7 +30,7 @@ def run_search(progress=None):
             progress(event, **details)
 
     notify("loading_aoi")
-    geometry = load_aoi()
+    geometry = load_aoi(territory_file)
     bbox = get_bbox(geometry)
 
     notify("searching_products")

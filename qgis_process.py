@@ -94,6 +94,14 @@ download_dir = os.environ.get("SENTINEL_DOWNLOAD_BASE_DIR")
 if download_dir:
     config.DOWNLOAD_BASE_DIR = os.path.normpath(download_dir)
 
+# Perimamas naudotojo pasirinktas teritorijos failas
+territory_file = os.environ.get("SENTINEL_AOI_FILE")
+
+if territory_file:
+    config.AOI_FILE = os.path.normpath(territory_file)
+
+print(f"QGIS AOI_FILE: {config.AOI_FILE}")
+
 print(f"QGIS DOWNLOAD_BASE_DIR: {config.DOWNLOAD_BASE_DIR}")
 
 
