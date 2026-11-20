@@ -175,6 +175,18 @@ def run_qgis_processing(date, data_dir=None, territory_file=None):
 
     print()
 
+
+    if not set_validation_status(
+        date,
+        False,
+        data_dir=data_dir
+    ):
+        print(
+            "KLAIDA: nepavyko anuliuoti "
+            "ankstesnio validavimo statuso."
+        )
+        return False
+
     try:
 
         result = subprocess.run(
@@ -308,7 +320,11 @@ def run_qgis_validation(date, data_dir=None, territory_file=None):
 
         if result.returncode == 0:
 
-            saved = set_validation_status(date,True)
+            saved = set_validation_status(
+                date,
+                True,
+                data_dir=data_dir
+            )
 
             if not saved:
                 print("KLAIDA: nepavyko išsaugoti validavimo būsenos.")
@@ -321,7 +337,8 @@ def run_qgis_validation(date, data_dir=None, territory_file=None):
 
         set_validation_status(
             date,
-            False
+            False,
+            data_dir=data_dir
         )
 
         print("Patikros metu rasta problemų.")
@@ -332,6 +349,12 @@ def run_qgis_validation(date, data_dir=None, territory_file=None):
 
         print(
             f"Nepavyko paleisti patikros: {error}"
+        )
+
+        set_validation_status(
+            date,
+            False,
+            data_dir=data_dir
         )
 
         return False

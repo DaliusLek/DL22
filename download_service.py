@@ -14,6 +14,7 @@ def prepare_date_download(
     products,
     selected,
     geometry,
+    territory_name="Teritorija",
 ):
     """
     Analizuoja pasirinktą datą ir paruošia atsisiuntimą.
@@ -22,18 +23,37 @@ def prepare_date_download(
 
     selected_date = selected["date"]
 
-    from dataset_paths import geometry_id, get_dataset_dir, get_dataset_id
+    from dataset_paths import (
+        geometry_id,
+        get_dataset_dir,
+        get_dataset_id,
+        find_territory_name,
+        save_territory_name,
+    )
     import config
 
     territory_hash = geometry_id(geometry)
 
-    territory_name = "Teritorija"
+    # territory_name = "Teritorija"
+    territory_name = (
+        find_territory_name(
+            config.DOWNLOAD_BASE_DIR, territory_hash
+        )
+        or str(territory_name).strip()
+        or "Teritorija"
+    )
 
     dataset_dir = get_dataset_dir(
         config.DOWNLOAD_BASE_DIR,
         selected_date,
         territory_name,
         territory_hash
+    )
+
+    save_territory_name(
+        config.DOWNLOAD_BASE_DIR,
+        territory_hash,
+        territory_name
     )
 
     dataset_id = get_dataset_id(
@@ -72,24 +92,9 @@ def prepare_date_download(
         "dataset_dir": str(dataset_dir),
         "geometry_hash": territory_hash,
         "geometry": geometry,
+        "territory_name": territory_name,
     }
 
-
-# def start_date_download(download_plan):
-#     """
-#     Atsisiunčia paruoštus produktus.
-#     """
-
-#     selected_date = download_plan["date"]
-#     downloads = download_plan["downloads"]
-
-#     download_token = get_download_token()
-
-#     download_products(
-#         downloads,
-#         selected_date,
-#         download_token,
-#     )
 
 def start_date_download(
     download_plan,
@@ -146,15 +151,17 @@ def start_date_download(
         token,
         progress_callback=progress_callback,
         cancel_control=cancel_control,
+        dataset_dir=download_plan["dataset_dir"],
     )
 
 
-def save_date_metadata(download_plan):
-    """
-    Išsaugo pasirinktos datos metaduomenis.
-    """
 
+def save_date_metadata(download_plan):
     save_metadata(
-        download_plan["selected"],
-        download_plan["selected_products"],
+        selected=download_plan["selected"],
+        selected_products=download_plan["selected_products"],
+        dataset_dir=download_plan["dataset_dir"],
+        dataset_id=download_plan["dataset_id"],
+        geometry_hash=download_plan["geometry_hash"],
+        territory_name=download_plan["territory_name"],
     )

@@ -38,8 +38,12 @@ def cleanup_processed_date(date, data_dir):
             "Valymas neleidžiamas: nėra patvirtinto validavimo."
         )
 
-    if not processed_dir.is_dir():
-        raise RuntimeError("Nerastas processed katalogas.")
+    if processed_dir.is_symlink() or not processed_dir.is_dir():
+        raise RuntimeError("Nesaugus arba nerastas processed katalogas.")
+    if metadata_path.is_symlink():
+        raise RuntimeError("Metaduomenų failas negali būti nuoroda.")
+    if not (date_dir / "aoi.geojson").is_file():
+        raise RuntimeError("Nerastas rinkinio aoi.geojson.")
 
     missing = [
         name for name in EXPECTED_RASTERS
@@ -52,6 +56,44 @@ def cleanup_processed_date(date, data_dir):
             "Trūksta galutinių rastrų: "
             + ", ".join(missing)
         )
+
+    import re
+
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        raise RuntimeError("Netinkamas datos formatas.")
+
+    if not metadata.get("dataset_id"):
+        raise RuntimeError("Nėra dataset_id.")
+
+    if not metadata.get("geometry_hash"):
+        raise RuntimeError("Nėra geometry_hash.")
+
+    expected_signature = metadata.get("product_signature")
+
+    if not expected_signature:
+        raise RuntimeError("Nėra product_signature.")
+
+    for name in EXPECTED_RASTERS:
+        raster_path = processed_dir / name
+
+        aoi_path = Path(str(raster_path) + ".aoi.sha256")
+        product_path = Path(str(raster_path) + ".products.sha256")
+
+        if raster_path.is_symlink() or aoi_path.is_symlink() or product_path.is_symlink():
+            raise RuntimeError(f"Nesaugios failų nuorodos: {name}")
+
+        if not aoi_path.is_file():
+            raise RuntimeError(f"Nėra AOI parašo: {name}")
+
+        if not product_path.is_file():
+            raise RuntimeError(f"Nėra produktų parašo: {name}")
+
+        if product_path.read_text(
+            encoding="utf-8"
+        ).strip() != expected_signature:
+            raise RuntimeError(
+                f"Produktų parašas nesutampa: {name}"
+            )
 
     # Iš pradžių sudarome tikslų šalinamų failų sąrašą.
     zip_files = [
@@ -94,6 +136,35 @@ def cleanup_processed_date(date, data_dir):
             deleted_folders += 1
         except OSError as exc:
             errors.append(f"{path.name}: {exc}")
+
+    for folder_name in ("temp_reprojected", "vrt"):
+        temp_dir = processed_dir / folder_name
+
+        if not temp_dir.exists():
+            continue
+
+        if temp_dir.is_symlink() or not temp_dir.is_dir():
+            errors.append(
+                f"Nesaugus laikinas katalogas: {temp_dir}"
+            )
+            continue
+
+        try:
+            size = sum(
+                p.stat().st_size
+                for p in temp_dir.rglob("*")
+                if p.is_file() and not p.is_symlink()
+            )
+
+            shutil.rmtree(temp_dir)
+
+            freed_bytes += size
+            deleted_folders += 1
+
+        except OSError as error:
+            errors.append(
+                f"{folder_name}: {error}"
+            )
 
 
     if not errors:

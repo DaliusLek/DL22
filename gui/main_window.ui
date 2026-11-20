@@ -1,4 +1,4 @@
-<?xml version='1.0' encoding='utf-8'?>
+<?xml version='1.0' encoding='UTF-8'?>
 <ui version="4.0">
  <class>MainWindow</class>
  <widget class="QMainWindow" name="MainWindow">
@@ -155,7 +155,7 @@ QWidget#sidebar QPushButton:checked {
           <string notr="true">background: transparent;</string>
          </property>
          <property name="text">
-          <string />
+          <string/>
          </property>
         </widget>
        </item>
@@ -1168,7 +1168,7 @@ QPushButton#btnProcessingLogs { background: #F1F5F9; color: #334155; border: 1px
              </property>
              <column>
               <property name="text">
-               <string>ID</string>
+               <string>Teritorija</string>
               </property>
              </column>
              <column>
@@ -1178,7 +1178,7 @@ QPushButton#btnProcessingLogs { background: #F1F5F9; color: #334155; border: 1px
              </column>
              <column>
               <property name="text">
-               <string>Dydis</string>
+               <string>Produktai</string>
               </property>
              </column>
              <column>
@@ -1193,7 +1193,7 @@ QPushButton#btnProcessingLogs { background: #F1F5F9; color: #334155; border: 1px
              </column>
             </widget>
            </item>
-           <item>
+           <item><widget class="QWidget" name="widgetDatasetActions"><property name="visible"><bool>false</bool></property><layout class="QHBoxLayout" name="layoutDatasetActions"><property name="leftMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property><item><widget class="QPushButton" name="btnRenameDataset"><property name="text"><string>Pervadinti</string></property></widget></item><item><widget class="QPushButton" name="btnOpenDatasetFolder"><property name="text"><string>Atidaryti pasirinkto rinkinio katalogą</string></property></widget></item><item><spacer name="datasetActionsSpacer"><property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property><property name="sizeHint" stdset="0"><size><width>40</width><height>20</height></size></property></spacer></item></layout></widget></item><item>
             <layout class="QHBoxLayout" name="horizontalLayout_7">
              <item>
               <widget class="QPushButton" name="btnRefreshData">
@@ -1463,8 +1463,8 @@ QPushButton#btnProcessingLogs { background: #F1F5F9; color: #334155; border: 1px
     </rect>
    </property>
   </widget>
-  <widget class="QStatusBar" name="statusbar" />
+  <widget class="QStatusBar" name="statusbar"/>
  </widget>
- <resources />
- <connections />
+ <resources/>
+ <connections/>
 </ui>

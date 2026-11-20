@@ -521,6 +521,7 @@ def download_products(
     token,
     progress_callback=None,
     cancel_control=None,
+    dataset_dir=None,
 ):
     import os
     import requests
@@ -532,7 +533,12 @@ def download_products(
         if progress_callback:
             progress_callback(message, details)
 
-    download_dir = os.path.join(config.DOWNLOAD_BASE_DIR, selected_date)
+    if dataset_dir is None:
+        raise ValueError(
+            "Nenurodytas duomenų rinkinio katalogas (dataset_dir)."
+        )
+
+    download_dir = os.path.abspath(os.fspath(dataset_dir))
     os.makedirs(download_dir, exist_ok=True)
 
     session = requests.Session()

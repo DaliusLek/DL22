@@ -1,4 +1,4 @@
-import os
+import os, json
 
 from qgis.core import QgsRasterLayer
 from raster_processing import get_target_crs, aoi_signature
@@ -46,7 +46,7 @@ def format_size(size_bytes):
     return f"{gb:.2f} GB"
 
 
-def validate_raster(file_path, expected_crs):
+def validate_raster(file_path, expected_crs, expected_product_signature):
 
     result = {
         "exists": False,
@@ -85,11 +85,11 @@ def validate_raster(file_path, expected_crs):
     result["height"] = layer.height()
 
     if result["crs"] != expected_crs:
-
-        print(
-            f"[INFO] Rasterio CRS: {result['crs']}, "
-            f"rekomenduojamas CRS: {expected_crs}"
+        result["error"] = (
+            f"Netinkamas CRS: {result['crs']}, "
+            f"tikėtasi {expected_crs}"
         )
+        return result
 
     if result["width"] <= 0 or result["height"] <= 0:
 
@@ -127,6 +127,26 @@ def validate_raster(file_path, expected_crs):
         )
         return result
 
+    product_signature_path = file_path + ".products.sha256"
+
+    try:
+        with open(
+            product_signature_path,
+            "r",
+            encoding="utf-8"
+        ) as file:
+            saved_product_signature = file.read().strip()
+
+    except OSError:
+        result["error"] = "Nerastas produkto rinkinio parašas."
+        return result
+
+    if saved_product_signature != expected_product_signature:
+        result["error"] = (
+            "Rastras sukurtas iš kito Sentinel-2 produktų rinkinio."
+        )
+        return result
+
     return result
 
 
@@ -160,6 +180,25 @@ def validate_processed_rasters(date):
 
         return False
 
+    metadata_path = os.path.join(
+        config.DOWNLOAD_BASE_DIR,
+        date,
+        "metadata.json"
+    )
+
+    try:
+        with open(metadata_path, "r", encoding="utf-8") as file:
+            metadata = json.load(file)
+
+        expected_product_signature = metadata["product_signature"]
+
+        if not expected_product_signature:
+            raise ValueError("Tuščias produktų parašas.")
+
+    except (OSError, ValueError, KeyError) as error:
+        print(f"Produktų metaduomenų klaida: {error}")
+        return False
+    
     success_count = 0
     failed_count = 0
 
@@ -172,7 +211,8 @@ def validate_processed_rasters(date):
 
         result = validate_raster(
             file_path,
-            expected_crs
+            expected_crs,
+            expected_product_signature
         )
 
         if (

@@ -11,6 +11,7 @@ import sys
 import os
 import traceback
 from datetime import date
+from auth import is_logged_in
 from pathlib import Path
 
 # from PySide6.QtCore import QObject, QThread, Signal, Slot, QFile, QUrl, QDate, QSignalBlocker, Qt, QSize, QEvent
@@ -22,7 +23,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QColor, QLinearGradient
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import (
-    QApplication, QWidget, QPushButton, QStackedWidget, QMessageBox,
+    QApplication, QWidget, QPushButton, QStackedWidget, QMessageBox, QInputDialog,
     QTableWidget, QTableWidgetItem, QProgressBar, QLabel, QFileDialog,
     QLineEdit, QCheckBox, QDateEdit, QSpinBox, QComboBox, QHeaderView, QFrame,
     QAbstractItemView, QDialog, QFormLayout, QDialogButtonBox, QVBoxLayout, QHBoxLayout, QPlainTextEdit,
@@ -347,7 +348,7 @@ class DownloadWorker(QObject):
     finished = Signal()
 
     def __init__(self, products, selected, geometry, settings,
-                 username, password, cancel_control):
+                 username, password, cancel_control, territory_name):
         super().__init__()
         self.products = products
         self.selected = selected
@@ -356,6 +357,7 @@ class DownloadWorker(QObject):
         self.username = username
         self.password = password
         self.cancel_control = cancel_control
+        self.territory_name = territory_name
 
     @Slot()
     def run(self):
@@ -368,8 +370,12 @@ class DownloadWorker(QObject):
             )
 
             plan = prepare_date_download(
-                self.products, self.selected, self.geometry
+                self.products, self.selected, self.geometry, self.territory_name
             )
+
+            # Patikriname tapatybę PRIEŠ atsisiunčiant gigabaitus.
+            # Metaduomenys saugomi ir dalinio atsisiuntimo atveju.
+            save_date_metadata(plan)
 
             summary = start_date_download(
                 plan,
@@ -380,7 +386,6 @@ class DownloadWorker(QObject):
                 cancel_control=self.cancel_control,
             )
 
-            save_date_metadata(plan)
             self.succeeded.emit(summary)
 
         except Exception as exc:
@@ -426,7 +431,30 @@ class ProcessingWorker(QObject):
                 f"[START] Išarchyvuojami {date_text} produktai"
             )
 
-            extraction = extract_products(date_text)
+            dataset_dir = os.path.join(
+                self.data_dir,
+                date_text
+            )
+
+            import json
+            with open(os.path.join(dataset_dir, "metadata.json"), encoding="utf-8") as fh:
+                dataset_metadata = json.load(fh)
+            expected_products = int(dataset_metadata.get("selected_products", 0))
+            available_zip = sum(
+                name.lower().endswith(".zip")
+                and os.path.isfile(os.path.join(dataset_dir, name))
+                for name in os.listdir(dataset_dir)
+            )
+            if expected_products < 1 or available_zip < expected_products:
+                raise RuntimeError(
+                    f"Nepilnas atsisiuntimas: ZIP {available_zip}/{expected_products}. "
+                    "Pirma užbaikite atsisiuntimą."
+                )
+
+            extraction = extract_products(
+                date_text,
+                dataset_dir=dataset_dir
+            )
 
             self.log.emit(
                 f"[OK] ZIP failų: {extraction['total']}, "
@@ -493,36 +521,37 @@ class ProcessingWorker(QObject):
             cleanup_result = None
 
             if self.cleanup_temp:
-                if self.territory_file:
-                    self.log.emit(
-                        "[SKIP] Automatinis valymas praleistas: "
-                        "teritorijų katalogai dar neatskirti."
-                    )
-                else:
-                    from cleanup import cleanup_processed_date
+                from cleanup import cleanup_processed_date
 
-                    self.progress.emit(
-                        95, "Valymas",
-                        "Šalinami pradiniai duomenys"
-                    )
+                self.progress.emit(
+                    95, "Valymas",
+                    "Tikrinama ir šalinami laikini failai"
+                )
 
-                    self.log.emit(
-                        "[START] Šalinami ZIP ir SAFE"
-                    )
+                self.log.emit(
+                    "[START] Saugus laikinių failų valymas"
+                )
 
-                    cleanup_result = cleanup_processed_date(
-                        self.date_text,
-                        self.data_dir
-                    )
+                cleanup_result = cleanup_processed_date(
+                    date_text,
+                    self.data_dir
+                )
 
-                    self.log.emit(
-                        f"[OK] Pašalinta ZIP: "
-                        f"{cleanup_result['zip_deleted']}, "
-                        f"SAFE: {cleanup_result['safe_deleted']}"
+                if cleanup_result["errors"]:
+                    raise RuntimeError(
+                        "Valymas nebaigtas: "
+                        + "; ".join(cleanup_result["errors"])
                     )
 
-                    for error in cleanup_result["errors"]:
-                        self.log.emit(f"[WARNING] {error}")
+                self.log.emit(
+                    f"[OK] Pašalinta ZIP: "
+                    f"{cleanup_result['zip_deleted']}, "
+                    f"SAFE: {cleanup_result['safe_deleted']}"
+                )
+
+                self.log.emit(
+                    "[OK] Galutiniai TIFF ir metadata.json išsaugoti"
+                )
 
 
             self.progress.emit(
@@ -976,6 +1005,7 @@ class MainWindowController(QObject):
 
     def __init__(self, window):
         super().__init__(window)
+        self.territory_name = ""
         self.window = window
         self.search_thread = self.search_worker = None
         self.download_thread = self.download_worker = None
@@ -988,6 +1018,9 @@ class MainWindowController(QObject):
         self.last_search = None
         self.results = []
         self._settings = self.load_settings()
+        self.territory_name = self._settings.get(
+            "territory_name", ""
+        )
 
         self.pages = self.find(QStackedWidget, "pages")
         self.btn_nav_search = self.find(QPushButton, "btnNavSearch")
@@ -1027,6 +1060,20 @@ class MainWindowController(QObject):
             QHeaderView.ResizeMode.Stretch
         )
         self.data_table = self.find(QTableWidget, "tableLocalProducts")
+        self.dataset_actions = self.find(
+            QWidget, "widgetDatasetActions"
+        )
+
+        self.btn_rename_dataset = self.find(
+            QPushButton, "btnRenameDataset"
+        )
+
+        self.btn_open_dataset = self.find(
+            QPushButton, "btnOpenDatasetFolder"
+        )
+
+        if self.dataset_actions:
+            self.dataset_actions.hide()
         self.data_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
@@ -1120,6 +1167,20 @@ class MainWindowController(QObject):
         self.btn_processing_logs.clicked.connect(
             self.toggle_processing_logs
         )
+
+        self.data_table.itemSelectionChanged.connect(
+            self.update_dataset_actions
+        )
+
+        if self.btn_rename_dataset:
+            self.btn_rename_dataset.clicked.connect(
+                self.rename_selected_dataset
+            )
+
+        if self.btn_open_dataset:
+            self.btn_open_dataset.clicked.connect(
+                self.open_selected_dataset_folder
+            )
 
 
 
@@ -1222,6 +1283,7 @@ class MainWindowController(QObject):
             "data_directory": self.edit_data_dir.text().strip() if self.edit_data_dir else "",
             "territory_file": self.edit_territory.text().strip() if self.edit_territory else "",
             "cleanup_temp": self.cleanup_checkbox.isChecked() if self.cleanup_checkbox else True,
+            "territory_name": self.territory_name,
         }
 
     def save_settings(self):
@@ -1481,20 +1543,42 @@ class MainWindowController(QObject):
             QMessageBox.StandardButton.Yes)
         if answer != QMessageBox.StandardButton.Yes:
             return
-        login = LoginDialog(self.window)
+        
+        # login = LoginDialog(self.window)
 
-        if login.exec() != QDialog.DialogCode.Accepted:
-            return
+        # if login.exec() != QDialog.DialogCode.Accepted:
+        #     return
 
-        username, password = login.credentials()
+        # username, password = login.credentials()
 
-        if not username or not password:
-            QMessageBox.warning(
-                self.window,
-                "Prisijungimas",
-                "Įvesk el. paštą ir slaptažodį.",
-            )
-            return
+        # if not username or not password:
+        #     QMessageBox.warning(
+        #         self.window,
+        #         "Prisijungimas",
+        #         "Įvesk el. paštą ir slaptažodį.",
+        #     )
+        #     return
+
+
+        username = None
+        password = None
+
+        if not is_logged_in():
+            login = LoginDialog(self.window)
+
+            if login.exec() != QDialog.DialogCode.Accepted:
+                return
+
+            username, password = login.credentials()
+
+            if not username or not password:
+                QMessageBox.warning(
+                    self.window,
+                    "Prisijungimas",
+                    "Įvesk Copernicus el. paštą ir slaptažodį."
+                )
+                return
+
 
         self.download_dialog = DownloadProgressDialog(self.window)
         self.download_dialog.stop_requested.connect(
@@ -1523,6 +1607,7 @@ class MainWindowController(QObject):
             username,
             password,
             self.download_control,
+            self.territory_name or "Teritorija",
         )
 
         password = None
@@ -1610,6 +1695,135 @@ class MainWindowController(QObject):
         self.pages.setCurrentIndex(1)
         self.refresh_data()
 
+    
+    def selected_dataset_path(self):
+        if not self.data_table:
+            return None
+
+        rows = self.data_table.selectionModel().selectedRows()
+
+        if len(rows) != 1:
+            return None
+
+        item = self.data_table.item(rows[0].row(), 4)
+
+        if item is None:
+            return None
+
+        path = Path(item.text())
+
+        if not path.is_dir():
+            return None
+
+        return path
+
+
+    def update_dataset_actions(self):
+        selected = self.selected_dataset_path() is not None
+
+        if self.dataset_actions:
+            self.dataset_actions.setVisible(selected)
+
+
+    def rename_selected_dataset(self):
+        dataset_path = self.selected_dataset_path()
+
+        if dataset_path is None:
+            return
+
+        metadata_path = dataset_path / "metadata.json"
+
+        try:
+            with metadata_path.open("r", encoding="utf-8") as file:
+                metadata = json.load(file)
+
+            if not isinstance(metadata, dict):
+                raise ValueError("Netinkamas metadata.json formatas.")
+
+            current_name = (
+                metadata.get("territory_name")
+                or dataset_path.parent.name.split("__")[0]
+            )
+
+            new_name, ok = QInputDialog.getText(
+                self.window,
+                "Pervadinti teritoriją",
+                "Naujas teritorijos pavadinimas:",
+                text=current_name
+            )
+
+            if not ok:
+                return
+
+            new_name = new_name.strip()
+
+            if not new_name:
+                QMessageBox.warning(
+                    self.window,
+                    "Pavadinimas",
+                    "Pavadinimas negali būti tuščias."
+                )
+                return
+
+            if len(new_name) > 100:
+                QMessageBox.warning(
+                    self.window,
+                    "Pavadinimas",
+                    "Pavadinimas negali viršyti 100 simbolių."
+                )
+                return
+
+            metadata["territory_name"] = new_name
+
+            temp_path = metadata_path.with_name(
+                "metadata.json.tmp"
+            )
+
+            try:
+                with temp_path.open("w", encoding="utf-8") as file:
+                    json.dump(
+                        metadata,
+                        file,
+                        indent=4,
+                        ensure_ascii=False
+                    )
+
+                os.replace(temp_path, metadata_path)
+
+            finally:
+                if temp_path.exists():
+                    temp_path.unlink()
+
+            self.refresh_data()
+
+            self.set_status(
+                f"Teritorija pervadinta: {new_name}"
+            )
+
+        except Exception as error:
+            QMessageBox.warning(
+                self.window,
+                "Pervadinimo klaida",
+                str(error)
+            )
+
+
+    def open_selected_dataset_folder(self):
+        dataset_path = self.selected_dataset_path()
+
+        if dataset_path is None:
+            QMessageBox.warning(
+                self.window,
+                "Katalogas",
+                "Pasirinkto katalogo nepavyko rasti."
+            )
+            return
+
+        QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(dataset_path.resolve()))
+        )
+
+
     def refresh_data(self):
         try:
             dates = get_downloaded_dates()
@@ -1628,13 +1842,69 @@ class MainWindowController(QObject):
                 product_count += count
                 processed_count += int(item.get("processed_count", 0) or 0)
                 status = "Apdorota" if item.get("process_complete") else ("Atsisiųsta" if item.get("download_complete") else "Nepilna")
-                values = [str(row + 1), str(item.get("date", "")), str(count), status, str(item.get("directory", item.get("path", "—")))]
+                                
+                dataset_path = str(
+                    item.get("directory", item.get("path", "—"))
+                )
+
+                territory_name = item.get("territory_name")
+
+                if not territory_name:
+                    folder_name = Path(dataset_path).parent.name
+                    territory_name = folder_name.split("__")[0]
+
+                values = [
+                    str(territory_name),
+                    str(item.get("date", "")),
+                    str(count),
+                    status,
+                    dataset_path
+                ]
+
                 for col, value in enumerate(values):
-                    table.setItem(row, col, QTableWidgetItem(value))
+                    cell = QTableWidgetItem(value)
+
+                    if col == 0:
+                        cell.setToolTip(
+                            f"Teritorija: {territory_name}\n"
+                            f"Katalogas: {dataset_path}"
+                        )
+
+                    table.setItem(row, col, cell)
+
+                # table.item(row, 0).setText(territory_name)
+                # table.item(row, 0).setToolTip(
+                #     str(item.get("directory", ""))
+                # )
         finally:
             table.setUpdatesEnabled(True)
             table.viewport().update()
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        # table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+
+        table.setHorizontalHeaderLabels([
+            "Teritorija",
+            "Data",
+            "Produktai",
+            "Būsena",
+            "Katalogas"
+        ])
+
+        table.setColumnHidden(4, True)
+
+        table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+
+        table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+
+        table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+
+        self.update_dataset_actions()
+
         for name, value in (("lblDataProductCount", product_count), ("lblDataProcessedCount", processed_count)):
             label = self.find(QLabel, name)
             if label:
@@ -1667,6 +1937,7 @@ class MainWindowController(QObject):
 
     
     
+    
     def choose_territory_file(self):
         path, _ = QFileDialog.getOpenFileName(
             self.window,
@@ -1680,36 +1951,91 @@ class MainWindowController(QObject):
 
         try:
             from aoi import load_aoi, get_aoi_info
+            from dataset_paths import (
+                geometry_id,
+                find_territory_name,
+                save_territory_name
+            )
+            from aoi import load_aoi
 
-            # Patikriname ir konvertuojame geometrija
-            load_aoi(path)
+            geometry = load_aoi(path)
+            geometry_hash = geometry_id(geometry)
 
-            # Gauname informacija apie faila
+            data_root = (
+                self.edit_data_dir.text().strip()
+                or config.DOWNLOAD_BASE_DIR
+            )
+
+            existing_name = find_territory_name(
+                data_root, geometry_hash
+            )
+
             info = get_aoi_info(path)
 
         except Exception as error:
             QMessageBox.warning(
                 self.window,
                 "Netinkamas teritorijos failas",
-                f"Nepavyko ikelti teritorijos:\n\n{error}"
+                f"Nepavyko įkelti teritorijos:\n\n{error}"
             )
             return
 
+        if existing_name:
+            territory_name = existing_name
+
+        else:
+            territory_name, ok = QInputDialog.getText(
+                self.window,
+                "Teritorijos pavadinimas",
+                "Kaip pavadinti šią teritoriją?",
+                text=Path(path).stem
+            )
+
+            if not ok:
+                return
+
+            territory_name = territory_name.strip()
+
+            if not territory_name or len(territory_name) > 100:
+                QMessageBox.warning(
+                    self.window,
+                    "Pavadinimas",
+                    "Pavadinimas turi būti 1–100 simbolių."
+                )
+                return
+
+            try:
+                save_territory_name(
+                    data_root,
+                    geometry_hash,
+                    territory_name
+                )
+
+            except Exception as error:
+                QMessageBox.warning(
+                    self.window,
+                    "Teritorijos įrašymas",
+                    str(error)
+                )
+                return
+
+        self.territory_name = territory_name
         self.edit_territory.setText(path)
         self.save_settings()
 
         QMessageBox.information(
             self.window,
-            "Teritorija ikelta",
+            "Teritorija įkelta",
+            f"Pavadinimas: {territory_name}\n"
             f"Failas: {Path(path).name}\n"
-            f"Sklypu skaicius: {info['polygon_count']}\n"
+            f"Sklypų skaičius: {info['polygon_count']}\n"
             f"Pradinis CRS: {info['crs']}\n"
-            f"Paieskos CRS: {info['target_crs']}\n\n"
-            "Teritorija parengta Sentinel-2 paieskai."
+            f"Paieškos CRS: {info['target_crs']}\n\n"
+            "Teritorija parengta Sentinel-2 paieškai."
         )
 
         self.set_status(
-            f"Teritorija ikelta: {Path(path).name}"
+            f"Teritorija įkelta: {territory_name}"
         )
 
 
@@ -1717,8 +2043,11 @@ class MainWindowController(QObject):
     def clear_territory_file(self):
         if self.edit_territory:
             self.edit_territory.clear()
+            self.territory_name = ""
             self.save_settings()
-            self.set_status("Naudojamas numatytasis teritorijos failas iš config.py.")
+            self.set_status(
+                "Naudojamas numatytasis teritorijos failas iš config.py."
+            )
 
     @staticmethod
     def clear_highlight(widget):
@@ -1895,19 +2224,57 @@ class MainWindowController(QObject):
             selected[0].row(), 1
         ).text()
 
+
+        dataset_path = self.data_table.item(
+            selected[0].row(), 4
+        ).text()
+
+        dataset_path = os.path.abspath(dataset_path)
+
+        metadata_path = os.path.join(
+            dataset_path,
+            "metadata.json"
+        )
+
+        aoi_path = os.path.join(
+            dataset_path,
+            "aoi.geojson"
+        )
+
+        if not os.path.isfile(metadata_path):
+            QMessageBox.warning(
+                self.window,
+                "Duomenų rinkinys",
+                "Pasirinkto rinkinio metadata.json nerastas."
+            )
+            return
+
+        if not os.path.isfile(aoi_path):
+            QMessageBox.warning(
+                self.window,
+                "Teritorija",
+                "Pasirinkto rinkinio aoi.geojson nerastas."
+            )
+            return
+
+        if os.path.basename(dataset_path) != date_text:
+            QMessageBox.warning(
+                self.window,
+                "Duomenų rinkinys",
+                "Rinkinio katalogas neatitinka pasirinktos datos."
+            )
+            return
+
         settings = self.current_settings()
 
-        data_dir = (
-            settings.get("data_directory", "").strip()
-            or str(config.DOWNLOAD_BASE_DIR)
-        )
+        data_dir = os.path.dirname(dataset_path)
+        territory_file = aoi_path
 
         data_dir = os.path.normpath(data_dir)
 
-        territory_file = (
-            settings.get("territory_file", "").strip()
-            or None
-        )
+        # Naudojame tik šiam rinkiniui išsaugotą AOI,
+        # o ne tuo metu GUI nustatymuose pasirinktą teritoriją.
+        territory_file = aoi_path
 
         if territory_file and not os.path.isfile(territory_file):
             QMessageBox.warning(

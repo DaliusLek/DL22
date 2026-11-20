@@ -118,8 +118,8 @@ import zipfile
 import config
 
 
-def extract_products(date):
-    date_dir = os.path.join(config.DOWNLOAD_BASE_DIR, date)
+def extract_products(date, dataset_dir):
+    date_dir = os.path.abspath(os.fspath(dataset_dir))
 
     if not os.path.isdir(date_dir):
         raise FileNotFoundError(f"Datos aplankas nerastas: {date_dir}")
@@ -163,6 +163,21 @@ def extract_products(date):
                     raise zipfile.BadZipFile(
                         f"Pažeistas ZIP failo įrašas: {bad_file}"
                     )
+                from pathlib import Path
+                base = Path(date_dir).resolve()
+                for member in archive.infolist():
+                    member_name = member.filename.replace("\\", "/")
+                    member_path = Path(member_name)
+                    destination = (base / member_path).resolve()
+                    if (
+                        member_path.is_absolute()
+                        or ".." in member_path.parts
+                        or not destination.is_relative_to(base)
+                        or (member.external_attr >> 16) & 0o170000 == 0o120000
+                    ):
+                        raise RuntimeError(
+                            f"Nesaugus ZIP įrašas: {member.filename}"
+                        )
                 archive.extractall(date_dir)
 
             if not os.path.isdir(safe_dir):
