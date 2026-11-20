@@ -1833,6 +1833,14 @@ class MainWindowController(QObject):
         if not self.data_table:
             return
         table = self.data_table
+
+        # Išsaugome dabartinę rūšiavimo tvarką
+        header = table.horizontalHeader()
+        sort_column = header.sortIndicatorSection()
+        sort_order = header.sortIndicatorOrder()
+
+        # Kol pildome lentelę, rūšiavimą išjungiame
+        table.setSortingEnabled(False)
         table.setUpdatesEnabled(False)
         try:
             table.setRowCount(len(dates))
@@ -1862,7 +1870,14 @@ class MainWindowController(QObject):
                 ]
 
                 for col, value in enumerate(values):
-                    cell = QTableWidgetItem(value)
+                    if col == 2:
+                        cell = QTableWidgetItem()
+                        cell.setData(
+                            Qt.ItemDataRole.DisplayRole,
+                            count
+                        )
+                    else:
+                        cell = QTableWidgetItem(value)
 
                     if col == 0:
                         cell.setToolTip(
@@ -1903,6 +1918,16 @@ class MainWindowController(QObject):
             QHeaderView.ResizeMode.Stretch
         )
 
+        # Įjungiame rūšiavimą paspaudus antraštę
+        table.setSortingEnabled(True)
+
+        # Atkuriame ankstesnį rūšiavimą
+        if 0 <= sort_column < table.columnCount():
+            table.sortItems(sort_column, sort_order)
+        else:
+            table.sortItems(
+                1, Qt.SortOrder.DescendingOrder
+            )
         self.update_dataset_actions()
 
         for name, value in (("lblDataProductCount", product_count), ("lblDataProcessedCount", processed_count)):
