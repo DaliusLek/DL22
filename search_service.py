@@ -1,164 +1,97 @@
-
 from aoi import load_aoi, get_bbox
-from copernicus_search import search_products
+from copernicus_search import search_products, SearchCancelled
 from coverage import calculate_coverage
-from clouds import (
-    prepare_geometry,
-    calculate_cloud_percentage,
-    CloudAuthenticationError,
-)
+from clouds import prepare_geometry, calculate_cloud_percentage, CloudAuthenticationError
 from auth import get_access_token
-
 import config
-
 
 class SearchServiceError(Exception):
     pass
 
-
-def run_search(progress=None, territory_file=None):
-    """
-    Vykdo Sentinel-2 paieska ir debesuotumo skaiciavima.
-
-    progress(event, **details) - pasirenkamas progreso callback.
-    Grazina dict su produktais, geometrija, rezultatais
-    ir datomis, kuriu nepavyko patikrinti.
-    """
-
+def run_search(progress=None, territory_file=None, cancel_event=None):
     def notify(event, **details):
         if progress is not None:
             progress(event, **details)
 
-    notify("loading_aoi")
+    def stopped():
+        return cancel_event is not None and cancel_event.is_set()
+
+    notify('loading_aoi')
     geometry = load_aoi(territory_file)
     bbox = get_bbox(geometry)
-
-    notify("searching_products")
-
-    products = search_products(
-        bbox,
-        progress_callback=notify
-    )
-
-    notify("products_found", count=len(products))
-
-    if not products:
-        return {
-            "geometry": geometry,
-            "products": [],
-            "results": [],
-            "failed_dates": [],
-        }
-
-    notify("calculating_coverage")
-    coverage_results = calculate_coverage(
-        products, geometry
-    )
-
-    candidates = [
-        result
-        for result in coverage_results
-        if result["coverage"] >= config.MIN_COVERAGE
-    ]
-
-    notify(
-        "coverage_calculated",
-        count=len(candidates),
-    )
-
-    if not candidates:
-        return {
-            "geometry": geometry,
-            "products": products,
-            "results": [],
-            "failed_dates": [],
-        }
-
-    notify("authenticating")
-    token = get_access_token()
-
-    notify("preparing_geometry")
-    geometry_3035 = prepare_geometry(geometry)
-
+    products = []
     results = []
     failed_dates = []
 
-    def check_date(result, index, total, retry=False):
-        date = result["date"]
+    def outcome(cancelled=False):
+        return {
+            'geometry': geometry, 'products': products,
+            'results': results, 'failed_dates': failed_dates,
+            'cancelled': cancelled,
+        }
 
-        notify(
-            "checking_clouds",
-            date=date,
-            index=index,
-            total=total,
-            retry=retry,
-        )
+    if stopped():
+        return outcome(True)
 
-        cloud = calculate_cloud_percentage(
-            date,
-            geometry_3035,
-            token,
-        )
+    notify('searching_products')
+    try:
+        search_products(bbox, progress_callback=notify,
+                        cancel_event=cancel_event, collected_products=products)
+    except SearchCancelled:
+        # Dar nepatikrintų datų nerodome kaip tinkamų atsisiųsti.
+        return outcome(True)
 
-        result["cloud"] = cloud
+    notify('products_found', count=len(products))
+    if stopped() or not products:
+        return outcome(stopped())
 
-        notify(
-            "clouds_calculated",
-            date=date,
-            cloud=cloud,
-        )
+    notify('calculating_coverage')
+    coverage_results = calculate_coverage(products, geometry)
+    candidates = [r for r in coverage_results if r['coverage'] >= config.MIN_COVERAGE]
+    notify('coverage_calculated', count=len(candidates))
+    if stopped() or not candidates:
+        return outcome(stopped())
 
+    notify('authenticating')
+    token = get_access_token()
+    if stopped():
+        return outcome(True)
+    notify('preparing_geometry')
+    geometry_3035 = prepare_geometry(geometry)
+
+    def check_date(item, index, total, retry=False):
+        notify('checking_clouds', date=item['date'], index=index, total=total, retry=retry)
+        cloud = calculate_cloud_percentage(item['date'], geometry_3035, token)
+        item['cloud'] = cloud
+        notify('clouds_calculated', date=item['date'], cloud=cloud)
         if cloud <= config.MAX_CLOUD_OVER_LT:
-            results.append(result)
+            results.append(item)
+            notify('result_found', result=dict(item), count=len(results))
 
-    for index, result in enumerate(candidates, start=1):
+    for index, item in enumerate(candidates, 1):
+        if stopped():
+            return outcome(True)
         try:
-            check_date(result, index, len(candidates))
-
+            check_date(item, index, len(candidates))
         except CloudAuthenticationError:
             raise
-
         except Exception as error:
-            failed_dates.append(result)
-            notify(
-                "clouds_failed",
-                date=result["date"],
-                error=str(error),
-            )
+            failed_dates.append(item)
+            notify('clouds_failed', date=item['date'], error=str(error))
 
-    if failed_dates:
-        retry_dates = failed_dates
-        failed_dates = []
+    retry_dates = failed_dates
+    failed_dates = []
+    for index, item in enumerate(retry_dates, 1):
+        if stopped():
+            failed_dates.extend(retry_dates[index - 1:])
+            return outcome(True)
+        try:
+            check_date(item, index, len(retry_dates), retry=True)
+        except CloudAuthenticationError:
+            raise
+        except Exception as error:
+            failed_dates.append(item)
+            notify('clouds_failed', date=item['date'], error=str(error))
 
-        for index, result in enumerate(retry_dates, start=1):
-            try:
-                check_date(
-                    result,
-                    index,
-                    len(retry_dates),
-                    retry=True,
-                )
-
-            except CloudAuthenticationError:
-                raise
-
-            except Exception as error:
-                failed_dates.append(result)
-                notify(
-                    "clouds_failed",
-                    date=result["date"],
-                    error=str(error),
-                )
-
-    notify(
-        "search_complete",
-        count=len(results),
-        failed_count=len(failed_dates),
-    )
-
-    return {
-        "geometry": geometry,
-        "products": products,
-        "results": results,
-        "failed_dates": failed_dates,
-    }
+    notify('search_complete', count=len(results), failed_count=len(failed_dates))
+    return outcome(False)

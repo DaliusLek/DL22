@@ -10,6 +10,7 @@ import json
 import sys
 import os
 import traceback
+import threading
 from datetime import date
 from auth import is_logged_in
 from pathlib import Path
@@ -87,13 +88,15 @@ def apply_backend_settings(settings):
         #     _set_existing_attrs(module, ("AOI_FILE", "TERRITORY_FILE"), territory)
 
 
-def call_search(settings, progress_callback):
+def call_search(settings, progress_callback, cancel_event=None):
     """Palaiko run_search(progress=...) ir, jei yra, tiesioginius filtrų parametrus."""
     signature = inspect.signature(run_search)
     params = signature.parameters
     kwargs = {}
     if "progress" in params:
         kwargs["progress"] = progress_callback
+    if "cancel_event" in params:
+        kwargs["cancel_event"] = cancel_event
     aliases = {
         "start_date": settings.get("start_date"),
         "end_date": settings.get("end_date"),
@@ -299,12 +302,16 @@ class SearchWorker(QObject):
     def __init__(self, settings):
         super().__init__()
         self.settings = dict(settings)
+        self.cancel_event = threading.Event()
+
+    def request_stop(self):
+        self.cancel_event.set()
 
     @Slot()
     def run(self):
         try:
             apply_backend_settings(self.settings)
-            result = call_search(self.settings, lambda event, **details: self.progress.emit(event, details))
+            result = call_search(self.settings, lambda event, **details: self.progress.emit(event, details), cancel_event=self.cancel_event)
             self.succeeded.emit(result)
         except Exception as exc:
             self.failed.emit(f"{exc}\n\n{traceback.format_exc()}")
@@ -631,6 +638,60 @@ class MainWindowController(QObject):
         for button_index, button in enumerate(buttons):
             button.setChecked(button_index == index)
 
+    def setup_data_table_hover(self):
+        table = self.find(QTableWidget, "tableLocalProducts")
+
+        # Pasirenkama visa eilutė, o ne atskiras langelis
+        table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+
+        table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+
+        # Rankytės kursorius ant įrašų
+        table.viewport().setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+
+        # Sekame pelės judėjimą
+        table.setMouseTracking(True)
+        table.viewport().setMouseTracking(True)
+
+        # Išsaugome, kuri eilutė paryškinta
+        self.hovered_data_row = -1
+
+        table.cellEntered.connect(self.on_data_table_hover)
+        table.viewport().installEventFilter(self)
+
+        table.setStyleSheet(table.styleSheet() + """
+            QTableWidget::item:selected {
+                background-color: #C7DEFF;
+                color: #10243D;
+            }
+        """)
+
+
+    def on_data_table_hover(self, row, column):
+        table = self.data_table
+
+        if self.hovered_data_row == row:
+            return
+
+        self.hovered_data_row = row
+
+        for r in range(table.rowCount()):
+            for c in range(table.columnCount()):
+                item = table.item(r, c)
+
+                if item is None:
+                    continue
+
+                if r == row and not item.isSelected():
+                    item.setBackground(QColor("#E8EDF3"))
+                else:
+                    item.setBackground(QColor("transparent"))
     
     def setup_data_page_style(self):
         # Antrastes
@@ -1054,6 +1115,22 @@ class MainWindowController(QObject):
         )
         self.processing_menu.popup(position)
 
+    def eventFilter(self, watched, event):
+        if (
+            watched is self.data_table.viewport()
+            and event.type() == QEvent.Type.Leave
+        ):
+            self.hovered_data_row = -1
+
+            for row in range(self.data_table.rowCount()):
+                for col in range(self.data_table.columnCount()):
+                    item = self.data_table.item(row, col)
+
+                    if item:
+                        item.setBackground(QColor("transparent"))
+
+        return super().eventFilter(watched, event)
+
 
     def __init__(self, window):
         super().__init__(window)
@@ -1069,6 +1146,7 @@ class MainWindowController(QObject):
         self.search_thread = self.search_worker = None
         self.last_search = None
         self.results = []
+        self.search_stop_requested = False
         self._settings = self.load_settings()
         self.territory_name = self._settings.get(
             "territory_name", ""
@@ -1079,6 +1157,32 @@ class MainWindowController(QObject):
         self.btn_nav_data = self.find(QPushButton, "btnNavData")
         self.btn_nav_settings = self.find(QPushButton, "btnNavSettings")
         self.btn_search = self.find(QPushButton, "btnSearch")
+        self.btn_stop_search = QPushButton("■ Sustabdyti paiešką", self.btn_search.parentWidget())
+        self.btn_stop_search.setObjectName("btnStopSearch")
+        self.btn_stop_search.setStyleSheet("""
+            QPushButton { background: #FEE2E2; color: #991B1B;
+                border: 1px solid #FECACA; border-radius: 7px;
+                padding: 9px 14px; font-weight: 600; }
+            QPushButton:hover { background: #FECACA; }
+            QPushButton:disabled { background: #F3F4F6; color: #9CA3AF; }
+        """)
+        search_layout = self.btn_search.parentWidget().layout()
+        if search_layout is None:
+            raise RuntimeError("Paieškos mygtuko tėvinis elementas neturi išdėstymo")
+        def insert_next_to_search(layout):
+            for i in range(layout.count()):
+                item = layout.itemAt(i)
+                if item.widget() is self.btn_search:
+                    layout.insertWidget(i + 1, self.btn_stop_search)
+                    return True
+                child = item.layout()
+                if child is not None and insert_next_to_search(child):
+                    return True
+            return False
+        if not insert_next_to_search(search_layout):
+            raise RuntimeError("Paieškos mygtukas nerastas jo išdėstyme")
+        self.btn_stop_search.hide()
+        self.btn_stop_search.clicked.connect(self.stop_search)
         self.btn_download = self.find(QPushButton, "btnDownloadSelected")
         self.btn_refresh_data = self.find(QPushButton, "btnRefreshData")
         self.btn_open_data_folder = self.find(QPushButton, "btnOpenDataFolder")
@@ -1274,6 +1378,10 @@ class MainWindowController(QObject):
         if self.btn_process:
             self.btn_process.clicked.connect(self.process_selected)
         self.refresh_data()
+        for widget_type in (QPushButton, QCheckBox, QComboBox):
+            for widget in self.window.findChildren(widget_type):
+                widget.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setup_data_table_hover()
 
     def confirm_stop_download(self):
         if not getattr(self, "download_control", None):
@@ -1411,7 +1519,12 @@ class MainWindowController(QObject):
             self.show_settings_page(highlight="territory")
             return
         self.save_settings()
+        self.search_stop_requested = False
+        self.results = []
+        self.last_search = None
         self.btn_search.setEnabled(False)
+        self.btn_stop_search.setEnabled(True)
+        self.btn_stop_search.show()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.lbl_product_count.setText("Rasta produktų: —")
@@ -1458,6 +1571,13 @@ class MainWindowController(QObject):
                 f"Copernicus paieška: puslapis {page} | "
                 f"Rasta produktų: {count}"
             )
+        if event == "result_found":
+            item = details.get("result")
+            if isinstance(item, dict):
+                self.results = [r for r in self.results if r.get("date") != item.get("date")]
+                self.results.append(item)
+                self.populate_search_table()
+                self.set_status(f"Patikrinta tinkamų datų: {len(self.results)}")
         if event == "searching_products":
             self.progress.setRange(0, 0)
 
@@ -1487,9 +1607,13 @@ class MainWindowController(QObject):
                         and float(r.get("cloud", 0) or 0) <= max_cloud]
         self.populate_search_table()
         self.progress.setValue(100)
-        if not self.results:
-            QMessageBox.information(self.window, "Paieška baigta", "Pagal pasirinktą laikotarpį ir filtrus tinkamų datų nerasta.")
-        self.set_status(f"Paieška baigta. Tinkamų datų: {len(self.results)} iš {len(raw_results)}.")
+        cancelled = bool(result.get("cancelled"))
+        if cancelled:
+            self.set_status(f"Paieška sustabdyta. Išsaugota tinkamų datų: {len(self.results)}.")
+        else:
+            if not self.results:
+                QMessageBox.information(self.window, "Paieška baigta", "Pagal pasirinktą laikotarpį ir filtrus tinkamų datų nerasta.")
+            self.set_status(f"Paieška baigta. Tinkamų datų: {len(self.results)} iš {len(raw_results)}.")
 
     @Slot(str)
     def on_worker_error(self, message):
@@ -1497,11 +1621,21 @@ class MainWindowController(QObject):
         QMessageBox.critical(self.window, "Klaida", message)
 
     @Slot()
+    def stop_search(self):
+        if self.search_worker is None:
+            return
+        self.search_stop_requested = True
+        self.search_worker.request_stop()
+        self.btn_stop_search.setEnabled(False)
+        self.set_status("Stabdoma paieška... Laukiama vykdomos užklausos pabaigos.")
+
+    @Slot()
     def on_search_finished(self):
         if self.search_thread:
             self.search_thread.deleteLater()
         self.search_thread = None
         self.search_worker = None
+        self.btn_stop_search.hide()
         self.btn_search.setEnabled(self.date_start.date() <= self.date_end.date())
 
     def populate_search_table(self, *_):
