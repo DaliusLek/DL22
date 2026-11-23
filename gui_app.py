@@ -14,6 +14,8 @@ from datetime import date
 from auth import is_logged_in
 from pathlib import Path
 
+from processing_options import ProcessingOptionsWidget
+
 # from PySide6.QtCore import QObject, QThread, Signal, Slot, QFile, QUrl, QDate, QSignalBlocker, Qt, QSize, QEvent
 from PySide6.QtCore import (
     QObject, QThread, Signal, Slot, QFile, QUrl,
@@ -24,8 +26,8 @@ from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QColor, QL
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import (
     QApplication, QWidget, QPushButton, QStackedWidget, QMessageBox, QInputDialog,
-    QTableWidget, QTableWidgetItem, QProgressBar, QLabel, QFileDialog,
-    QLineEdit, QCheckBox, QDateEdit, QSpinBox, QComboBox, QHeaderView, QFrame,
+    QTableWidget, QTableWidgetItem, QProgressBar, QLabel, QFileDialog, QWidgetAction,
+    QLineEdit, QCheckBox, QDateEdit, QSpinBox, QComboBox, QHeaderView, QFrame, QMenu,
     QAbstractItemView, QDialog, QFormLayout, QDialogButtonBox, QVBoxLayout, QHBoxLayout, QPlainTextEdit,
 )
 
@@ -406,13 +408,16 @@ class ProcessingWorker(QObject):
 
     def __init__(
         self, date_text, data_dir,
-        territory_file, cleanup_temp
+        territory_file, cleanup_temp,
+        selected_rasters, selected_indices
     ):
         super().__init__()
         self.date_text = date_text
         self.data_dir = data_dir
         self.territory_file = territory_file
         self.cleanup_temp = cleanup_temp
+        self.selected_rasters = list(selected_rasters)
+        self.selected_indices = list(selected_indices)
 
     @Slot()
     def run(self):
@@ -481,7 +486,9 @@ class ProcessingWorker(QObject):
             process_result = process_fn(
                 date_text,
                 data_dir=self.data_dir,
-                territory_file=self.territory_file
+                territory_file=self.territory_file,
+                selected_rasters=self.selected_rasters,
+                selected_indices=self.selected_indices
             )
 
             if process_result is False:
@@ -508,7 +515,9 @@ class ProcessingWorker(QObject):
             validation_result = validate_fn(
                 date_text,
                 data_dir=self.data_dir,
-                territory_file=self.territory_file
+                territory_file=self.territory_file,
+                selected_rasters=self.selected_rasters,
+                selected_indices=self.selected_indices
             )
 
             if validation_result is not True:
@@ -517,42 +526,8 @@ class ProcessingWorker(QObject):
             self.log.emit("[OK] Validavimas baigtas")
 
 
-            # 4. Automatinis valymas
-            cleanup_result = None
-
-            if self.cleanup_temp:
-                from cleanup import cleanup_processed_date
-
-                self.progress.emit(
-                    95, "Valymas",
-                    "Tikrinama ir šalinami laikini failai"
-                )
-
-                self.log.emit(
-                    "[START] Saugus laikinių failų valymas"
-                )
-
-                cleanup_result = cleanup_processed_date(
-                    date_text,
-                    self.data_dir
-                )
-
-                if cleanup_result["errors"]:
-                    raise RuntimeError(
-                        "Valymas nebaigtas: "
-                        + "; ".join(cleanup_result["errors"])
-                    )
-
-                self.log.emit(
-                    f"[OK] Pašalinta ZIP: "
-                    f"{cleanup_result['zip_deleted']}, "
-                    f"SAFE: {cleanup_result['safe_deleted']}"
-                )
-
-                self.log.emit(
-                    "[OK] Galutiniai TIFF ir metadata.json išsaugoti"
-                )
-
+            # Valymas vykdomas tik po patvirtinimo GUI gijoje.
+            # Darbinė gija neturi rodyti QMessageBox.
 
             self.progress.emit(
                 100, "Baigta",
@@ -561,7 +536,11 @@ class ProcessingWorker(QObject):
 
             self.succeeded.emit({
                 "date": date_text,
-                "extraction": extraction
+                "extraction": extraction,
+                "data_dir": self.data_dir,
+                "selected_rasters": self.selected_rasters,
+                "selected_indices": self.selected_indices,
+                "cleanup_temp": self.cleanup_temp,
             })
 
         except Exception as exc:
@@ -1002,6 +981,79 @@ class MainWindowController(QObject):
             """)
 
 
+    def setup_processing_options(self):
+        self.processing_options = ProcessingOptionsWidget()
+
+        self.processing_menu = QMenu(self.window)
+        self.processing_menu.setStyleSheet("""
+            QMenu {
+                background: #FFFFFF;
+                border: 1px solid #DCE6F3;
+                border-radius: 10px;
+                padding: 8px;
+            }
+        """)
+
+        action = QWidgetAction(self.processing_menu)
+        action.setDefaultWidget(self.processing_options)
+        self.processing_menu.addAction(action)
+
+        self.btn_processing_options = QPushButton(
+            "⚙ Pasirinkimai",
+            self.btn_process.parentWidget()
+        )
+
+        self.btn_processing_options.setStyleSheet("""
+            QPushButton {
+                background: #EDF4FF;
+                color: #1769E8;
+                border: 1px solid #C7DBF7;
+                border-radius: 7px;
+                padding: 10px 14px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background: #DCEBFF;
+            }
+        """)
+
+        
+        # Surandame tikrąjį mygtukų išdėstymą iš .ui failo.
+        buttons_layout = self.window.findChild(
+            QHBoxLayout,
+            "horizontalLayout_7"
+        )
+
+        if buttons_layout is None:
+            raise RuntimeError(
+                "Nerastas horizontalLayout_7 išdėstymas."
+            )
+
+        # Surandame Apdoroti mygtuko poziciją.
+        index = buttons_layout.indexOf(self.btn_process)
+
+        if index < 0:
+            raise RuntimeError(
+                "btnProcessSelected nerastas horizontalLayout_7."
+            )
+
+        # Pridedame pasirinkimų mygtuką prieš Apdoroti.
+        buttons_layout.insertWidget(
+            index,
+            self.btn_processing_options
+        )
+
+
+        self.btn_processing_options.clicked.connect(
+            self.show_processing_options
+        )
+
+    def show_processing_options(self):
+        position = self.btn_processing_options.mapToGlobal(
+            self.btn_processing_options.rect().bottomLeft()
+        )
+        self.processing_menu.popup(position)
+
 
     def __init__(self, window):
         super().__init__(window)
@@ -1034,6 +1086,7 @@ class MainWindowController(QObject):
         self.btn_browse_territory = self.find(QPushButton, "btnBrowseTerritoryFile")
         self.btn_clear_territory = self.find(QPushButton, "btnClearTerritoryFile")
         self.btn_process = self.find(QPushButton, "btnProcessSelected")
+        self.setup_processing_options()
         # Apdorojimo skydelio elementai
         self.processing_frame = self.find(QFrame, "frameProcessingProgress")
         self.processing_bar = self.find(QProgressBar, "progressProcessing")
@@ -2162,24 +2215,78 @@ class MainWindowController(QObject):
     @Slot(object)
     def on_processing_success(self, result):
         self.processing_timer.stop()
-
         self.processing_bar.setValue(100)
         self.processing_percent.setText("100%")
         self.processing_status.setText("Sėkmingai baigta")
         self.processing_stage.setText("Apdorojimas baigtas")
-        self.processing_layer.setText(
-            "Visi etapai sėkmingai užbaigti"
-        )
+        self.processing_layer.setText("Apdorojimas ir validacija baigti")
         self.processing_layers.setText("Validacija sėkminga")
+        self.on_processing_log("[OK] Apdorojimas ir validacija sėkmingi")
 
-        self.on_processing_log(
-            "[SUCCESS] Visi apdorojimo etapai baigti"
+        from local_data import EXPECTED_RASTERS
+        all_rasters = {Path(name).name.removesuffix("_LT.tif") for name in EXPECTED_RASTERS}
+        selected = set(result["selected_rasters"])
+        partial = (
+            selected != all_rasters
+            or set(result["selected_indices"]) != {"NDVI", "NDMI", "BSI"}
         )
+        should_cleanup = bool(result["cleanup_temp"])
+
+        if partial:
+            dialog = QMessageBox(self.window)
+            dialog.setIcon(QMessageBox.Icon.Warning)
+            dialog.setWindowTitle("Pradinių duomenų pašalinimas")
+            dialog.setText("Apdorojimas ir validacija sėkmingai baigti.")
+            dialog.setInformativeText(
+                "Pasirinkote apdoroti ne visus Sentinel-2 rastrus.\n\n"
+                "Ar norite pašalinti pradinius ZIP ir SAFE duomenis, "
+                "paliekant apdorotus rastrus, indeksus ir metaduomenis?\n\n"
+                "Jeigu vėliau prireiks kitų juostų, gali tekti "
+                "atsisiųsti pradinius duomenis iš naujo."
+            )
+            keep_button = dialog.addButton(
+                "Palikti pradinius", QMessageBox.ButtonRole.RejectRole
+            )
+            delete_button = dialog.addButton(
+                "Pašalinti pradinius", QMessageBox.ButtonRole.DestructiveRole
+            )
+            dialog.setDefaultButton(keep_button)
+            dialog.exec()
+            should_cleanup = dialog.clickedButton() == delete_button
+
+        if should_cleanup:
+            try:
+                from cleanup import cleanup_processed_date
+                self.processing_stage.setText("Valymas")
+                self.processing_layer.setText("Šalinami pradiniai ir laikini failai")
+                QApplication.processEvents()
+                cleanup_result = cleanup_processed_date(
+                    result["date"],
+                    result["data_dir"],
+                    selected_rasters=result["selected_rasters"],
+                    selected_indices=result["selected_indices"],
+                )
+                if cleanup_result["errors"]:
+                    raise RuntimeError("; ".join(cleanup_result["errors"]))
+                self.on_processing_log(
+                    f"[OK] Pašalinta ZIP: {cleanup_result['zip_deleted']}, "
+                    f"SAFE: {cleanup_result['safe_deleted']}"
+                )
+                self.processing_layer.setText("Pradiniai failai pašalinti")
+            except Exception as exc:
+                self.on_processing_log(f"[ERROR] Valymas: {exc}")
+                QMessageBox.warning(
+                    self.window, "Valymo klaida",
+                    "Apdorojimas ir validacija pavyko, tačiau valymas "
+                    f"nebuvo užbaigtas:\n{exc}"
+                )
+                self.processing_layer.setText("Apdorota; valymas nepavyko")
+        else:
+            self.on_processing_log("[OK] Pradiniai duomenys palikti")
+            self.processing_layer.setText("Pradiniai duomenys išsaugoti")
 
         self.refresh_data()
-
         extraction = result["extraction"]
-
         QMessageBox.information(
             self.window,
             "Apdorojimas baigtas",
@@ -2187,7 +2294,7 @@ class MainWindowController(QObject):
             f"ZIP failų: {extraction['total']}\n"
             f"Išarchyvuota: {extraction['extracted']}\n"
             f"Praleista: {extraction['skipped']}\n\n"
-            "QGIS apdorojimas ir validavimas baigti."
+            "QGIS apdorojimas ir validacija baigti."
         )
 
     @Slot(str)
@@ -2292,6 +2399,19 @@ class MainWindowController(QObject):
 
         settings = self.current_settings()
 
+        selection = self.processing_options.get_selection()
+
+        selected_rasters = selection["rasters"]
+        selected_indices = selection["indices"]
+
+        if not selected_rasters and not selected_indices:
+            QMessageBox.warning(
+                self.window,
+                "Apdorojimo pasirinkimai",
+                "Pasirink bent vieną rastrą arba indeksą."
+            )
+            return
+
         data_dir = os.path.dirname(dataset_path)
         territory_file = aoi_path
 
@@ -2342,7 +2462,9 @@ class MainWindowController(QObject):
             date_text,
             data_dir,
             territory_file,
-            settings.get("cleanup_temp", False)
+            settings.get("cleanup_temp", False),
+            selected_rasters,
+            selected_indices
         )
 
         self.processing_worker.moveToThread(

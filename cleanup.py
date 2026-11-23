@@ -6,7 +6,7 @@ import shutil
 from local_data import EXPECTED_RASTERS
 
 
-def cleanup_processed_date(date, data_dir):
+def cleanup_processed_date(date, data_dir, selected_rasters=None, selected_indices=None):
     """
     Pašalina datos ZIP ir SAFE tik po sėkmingo
     validavimo. Galutiniai rastrai ir metadata lieka.
@@ -45,8 +45,24 @@ def cleanup_processed_date(date, data_dir):
     if not (date_dir / "aoi.geojson").is_file():
         raise RuntimeError("Nerastas rinkinio aoi.geojson.")
 
+    # Tikriname tik pasirinktas ir indeksams būtinas juostas.
+    # Importuojame lengvą priklausomybių žemėlapį be QGIS importo.
+    requirements = {
+        "NDVI": {"B04_10m", "B08_10m"},
+        "NDMI": {"B08_10m", "B11_20m"},
+        "BSI": {"B02_10m", "B04_10m", "B08_10m", "B11_20m"},
+    }
+    valid_names = {name.removesuffix("_LT.tif") for name in EXPECTED_RASTERS}
+    rasters = set(valid_names if selected_rasters is None else selected_rasters)
+    indices = set(requirements if selected_indices is None else selected_indices)
+    if not rasters <= valid_names or not indices <= set(requirements):
+        raise RuntimeError("Nežinomi apdorojimo pasirinkimai.")
+    for index_name in indices:
+        rasters.update(requirements[index_name])
+    expected_files = [f"{name}_LT.tif" for name in sorted(rasters)]
+
     missing = [
-        name for name in EXPECTED_RASTERS
+        name for name in expected_files
         if not (processed_dir / name).is_file()
         or (processed_dir / name).stat().st_size == 0
     ]
@@ -73,7 +89,7 @@ def cleanup_processed_date(date, data_dir):
     if not expected_signature:
         raise RuntimeError("Nėra product_signature.")
 
-    for name in EXPECTED_RASTERS:
+    for name in expected_files:
         raster_path = processed_dir / name
 
         aoi_path = Path(str(raster_path) + ".aoi.sha256")
@@ -94,6 +110,12 @@ def cleanup_processed_date(date, data_dir):
             raise RuntimeError(
                 f"Produktų parašas nesutampa: {name}"
             )
+
+    for index_name in sorted(indices):
+        index_path = date_dir / "indices" / f"{index_name}.tif"
+        if (not index_path.is_file() or index_path.is_symlink()
+                or index_path.stat().st_size == 0):
+            raise RuntimeError(f"Trūksta indekso rezultato: {index_name}")
 
     # Iš pradžių sudarome tikslų šalinamų failų sąrašą.
     zip_files = [

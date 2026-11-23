@@ -1,5 +1,6 @@
 import os
 import subprocess
+import json
 from metadata import set_validation_status
 
 
@@ -29,7 +30,7 @@ QGIS_PYTHON_PATH = os.path.join(
 )
 
 
-def run_qgis_processing(date, data_dir=None, territory_file=None):
+def run_qgis_processing(date, data_dir=None, territory_file=None, selected_rasters=None, selected_indices=None):
 
     if not os.path.exists(QGIS_PYTHON):
 
@@ -75,6 +76,21 @@ def run_qgis_processing(date, data_dir=None, territory_file=None):
     
 
     env = os.environ.copy()
+    env["QT_QPA_PLATFORM"] = "offscreen"
+
+    if selected_rasters is not None:
+        env["SENTINEL_SELECTED_RASTERS"] = json.dumps(
+            selected_rasters
+        )
+    else:
+        env.pop("SENTINEL_SELECTED_RASTERS", None)
+
+    if selected_indices is not None:
+        env["SENTINEL_SELECTED_INDICES"] = json.dumps(
+            selected_indices
+        )
+    else:
+        env.pop("SENTINEL_SELECTED_INDICES", None)
 
     if data_dir:
         env["SENTINEL_DOWNLOAD_BASE_DIR"] = os.path.abspath(data_dir)
@@ -229,7 +245,7 @@ def run_qgis_processing(date, data_dir=None, territory_file=None):
 
         return False
 
-def run_qgis_validation(date, data_dir=None, territory_file=None):
+def run_qgis_validation(date, data_dir=None, territory_file=None, selected_rasters=None, selected_indices=None):
 
     if not os.path.exists(QGIS_PYTHON):
         print("KLAIDA: QGIS Python nerastas.")
@@ -245,6 +261,20 @@ def run_qgis_validation(date, data_dir=None, territory_file=None):
     )
 
     env = os.environ.copy()
+    env["QT_QPA_PLATFORM"] = "offscreen"
+
+    env.pop("SENTINEL_SELECTED_RASTERS", None)
+    env.pop("SENTINEL_SELECTED_INDICES", None)
+
+    if selected_rasters is not None:
+        env["SENTINEL_SELECTED_RASTERS"] = json.dumps(
+            selected_rasters
+        )
+
+    if selected_indices is not None:
+        env["SENTINEL_SELECTED_INDICES"] = json.dumps(
+            selected_indices
+        )
 
     if data_dir:
         env["SENTINEL_DOWNLOAD_BASE_DIR"] = os.path.abspath(data_dir)

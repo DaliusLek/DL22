@@ -1,157 +1,131 @@
-# import sys
 
-# from qgis.core import QgsApplication
-
-
-# def main():
-
-#     if len(sys.argv) < 2:
-
-#         print("KLAIDA: nenurodyta data.")
-
-#         return 1
-
-#     date = sys.argv[1]
-
-#     action = "process"
-
-#     if len(sys.argv) >= 3:
-#         action = sys.argv[2]
-
-#     print(f"QGIS gavo datą: {date}")
-#     print(f"Veiksmas: {action}")
-
-#     qgs = QgsApplication(
-#         [],
-#         False
-#     )
-
-#     qgs.initQgis()
-
-#     try:
-
-#         if action == "process":
-
-#             from processing.core.Processing import Processing
-
-#             Processing.initialize()
-
-#             from raster_processing import process_all_rasters
-
-#             success = process_all_rasters(
-#                 date
-#             )
-
-#         elif action == "validate":
-
-#             from validation import validate_processed_rasters
-
-#             success = validate_processed_rasters(
-#                 date
-#             )
-
-#         else:
-
-#             print(
-#                 f"Nežinomas veiksmas: {action}"
-#             )
-
-#             return 1
-
-#         if success:
-#             return 0
-
-#         return 1
-
-#     except Exception as error:
-
-#         print()
-#         print(
-#             f"QGIS KLAIDA: {error}"
-#         )
-
-#         return 1
-
-#     finally:
-
-#         qgs.exitQgis()
-
-
-# if __name__ == "__main__":
-#     sys.exit(main())
-
-
-
-
+import json
 import os
 import sys
 
 import config
 
-# Perimamas duomenų katalogas iš pagrindinės GUI programos
-download_dir = os.environ.get("SENTINEL_DOWNLOAD_BASE_DIR")
+download_dir = os.environ.get(
+    "SENTINEL_DOWNLOAD_BASE_DIR"
+)
 
 if download_dir:
-    config.DOWNLOAD_BASE_DIR = os.path.normpath(download_dir)
+    config.DOWNLOAD_BASE_DIR = os.path.normpath(
+        download_dir
+    )
 
-# Perimamas naudotojo pasirinktas teritorijos failas
-territory_file = os.environ.get("SENTINEL_AOI_FILE")
+territory_file = os.environ.get(
+    "SENTINEL_AOI_FILE"
+)
 
 if territory_file:
-    config.AOI_FILE = os.path.normpath(territory_file)
-
-print(f"QGIS AOI_FILE: {config.AOI_FILE}")
-
-print(f"QGIS DOWNLOAD_BASE_DIR: {config.DOWNLOAD_BASE_DIR}")
-
+    config.AOI_FILE = os.path.normpath(
+        territory_file
+    )
 
 from qgis.core import QgsApplication
 
 
-def main():
+def read_selection():
+    rasters_json = os.environ.get(
+        "SENTINEL_SELECTED_RASTERS"
+    )
+    indices_json = os.environ.get(
+        "SENTINEL_SELECTED_INDICES"
+    )
 
+    selected_rasters = (
+        json.loads(rasters_json)
+        if rasters_json is not None
+        else None
+    )
+
+    selected_indices = (
+        json.loads(indices_json)
+        if indices_json is not None
+        else None
+    )
+
+    for name, value in (
+        ("rastrai", selected_rasters),
+        ("indeksai", selected_indices),
+    ):
+        if value is not None and (
+            not isinstance(value, list)
+            or not all(isinstance(x, str) for x in value)
+        ):
+            raise ValueError(
+                f"Netinkamas {name} pasirinkimų formatas"
+            )
+
+    return selected_rasters, selected_indices
+
+
+def main():
     if len(sys.argv) < 2:
         print("KLAIDA: nenurodyta data.")
         return 1
 
     date = sys.argv[1]
+    action = (
+        sys.argv[2]
+        if len(sys.argv) >= 3
+        else "process"
+    )
 
-    action = "process"
+    if action not in ("process", "validate"):
+        print(f"Nežinomas veiksmas: {action}")
+        return 1
 
-    if len(sys.argv) >= 3:
-        action = sys.argv[2]
+    try:
+        selected_rasters, selected_indices = (
+            read_selection()
+        )
+    except (ValueError, TypeError) as error:
+        print(f"Pasirinkimų klaida: {error}")
+        return 1
 
     print(f"QGIS gavo datą: {date}")
     print(f"Veiksmas: {action}")
+    print(f"QGIS AOI_FILE: {config.AOI_FILE}")
+    print(
+        f"QGIS DOWNLOAD_BASE_DIR: "
+        f"{config.DOWNLOAD_BASE_DIR}"
+    )
 
     qgs = QgsApplication([], False)
     qgs.initQgis()
 
     try:
-
         if action == "process":
-
             from processing.core.Processing import Processing
+
             Processing.initialize()
 
             from raster_processing import process_all_rasters
-            success = process_all_rasters(date)
 
-        elif action == "validate":
-
-            from validation import validate_processed_rasters
-            success = validate_processed_rasters(date)
+            success = process_all_rasters(
+                date,
+                selected_rasters=selected_rasters,
+                selected_indices=selected_indices,
+            )
 
         else:
-            print(f"Nežinomas veiksmas: {action}")
-            return 1
+            from validation import validate_processed_rasters
+
+            success = validate_processed_rasters(
+                date,
+                selected_rasters=selected_rasters,
+                selected_indices=selected_indices,
+            )
 
         return 0 if success else 1
 
     except Exception as error:
+        import traceback
 
-        print()
         print(f"QGIS KLAIDA: {error}")
+        traceback.print_exc()
         return 1
 
     finally:
