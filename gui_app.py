@@ -11,7 +11,7 @@ import sys
 import os
 import traceback
 import threading
-from datetime import date
+from datetime import date, datetime
 from auth import is_logged_in
 from pathlib import Path
 
@@ -67,8 +67,7 @@ def apply_backend_settings(settings):
     _set_existing_attrs(config, ("END_DATE", "DATE_TO", "SEARCH_END_DATE"), end)
     _set_existing_attrs(config, ("MIN_COVERAGE", "MIN_COVERAGE_PERCENT"), min_cov)
     _set_existing_attrs(config, ("MAX_CLOUD_OVER_LT",), max_cloud)
-    if data_dir:
-        _set_existing_attrs(config, ("DOWNLOAD_BASE_DIR", "DOWNLOAD_DIR", "DATA_DIRECTORY"), data_dir)
+    _set_existing_attrs(config, ("DOWNLOAD_BASE_DIR", "DOWNLOAD_DIR", "DATA_DIRECTORY"), data_dir)
     # if territory:
     #     _set_existing_attrs(config, ("AOI_FILE", "TERRITORY_FILE"), territory)
 
@@ -82,8 +81,7 @@ def apply_backend_settings(settings):
         _set_existing_attrs(module, ("END_DATE", "DATE_TO", "SEARCH_END_DATE"), end)
         _set_existing_attrs(module, ("MIN_COVERAGE", "MIN_COVERAGE_PERCENT"), min_cov)
         _set_existing_attrs(module, ("MAX_CLOUD_OVER_LT",), max_cloud)
-        if data_dir:
-            _set_existing_attrs(module, ("DOWNLOAD_BASE_DIR", "DOWNLOAD_DIR", "DATA_DIRECTORY"), data_dir)
+        _set_existing_attrs(module, ("DOWNLOAD_BASE_DIR", "DOWNLOAD_DIR", "DATA_DIRECTORY"), data_dir)
         # if territory:
         #     _set_existing_attrs(module, ("AOI_FILE", "TERRITORY_FILE"), territory)
 
@@ -145,7 +143,7 @@ class DownloadProgressDialog(QDialog):
     stop_requested = Signal()
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Sentinel-2 atsisiuntimas")
+        self.setWindowTitle("atsisiuntimas")
         self.setMinimumSize(600, 420)
 
         layout = QVBoxLayout(self)
@@ -166,6 +164,10 @@ class DownloadProgressDialog(QDialog):
         self.stop_button = QPushButton("Sustabdyti atsisiuntimą")
         self.stop_button.clicked.connect(self.stop_requested.emit)
         layout.addWidget(self.stop_button)
+
+        self.hide_button = QPushButton("Paslėpti")
+        self.hide_button.clicked.connect(self.hide)
+        layout.addWidget(self.hide_button)
 
         self.close_button = QPushButton("Uždaryti")
         self.close_button.setEnabled(False)
@@ -288,9 +290,17 @@ class DownloadProgressDialog(QDialog):
             self.log.verticalScrollBar().maximum()
         )
 
+    def reject(self):
+        if not self.close_button.isEnabled():
+            self.hide()
+        else:
+            super().reject()
+
     def finish(self):
         self.close_button.setEnabled(True)
         self.stop_button.setEnabled(False)
+
+    
 
 
 class SearchWorker(QObject):
@@ -499,13 +509,33 @@ class ProcessingWorker(QObject):
             )
 
             if process_result is False:
-                raise RuntimeError("QGIS apdorojimas nepavyko.")
+                log_path = (
+                    Path(os.environ.get("LOCALAPPDATA") or Path.home())
+                    / "SentinelLT"
+                    / "logs"
+                    / "qgis_last_run.log"
+                )
+
+                if log_path.exists():
+                    details = log_path.read_text(
+                        encoding="utf-8",
+                        errors="replace"
+                    )
+
+                    raise RuntimeError(
+                        f"QGIS apdorojimas nepavyko.\n\n{details}"
+                    )
+
+                raise RuntimeError(
+                    "QGIS apdorojimas nepavyko. "
+                    "Diagnostikos failas nerastas."
+                )
 
             self.log.emit("[OK] QGIS apdorojimas baigtas")
 
             # 3. Validavimas
             self.progress.emit(
-                90, "Validavimas",
+                90, "Validavimas",  
                 "Tikrinami sugeneruoti rastrai"
             )
             self.log.emit("[START] Paleidžiamas validavimas")
@@ -627,6 +657,65 @@ class SatelliteBanner(QObject):
 
 
 class MainWindowController(QObject):
+
+    def set_download_state(self, state):
+        self.download_blink_timer.stop()
+        self.download_state = state
+        self.btn_nav_downloads.setVisible(state != "idle")
+        self.download_blink_phase = False
+
+        labels = {
+            "idle": "Atsisiuntimai",
+            "running": "Siunčiama...",
+            "success": "Atsisiųsta!",
+            "error": "Siuntimo klaida!",
+            "cancelled": "Sustabdyta",
+        }
+
+        self.btn_nav_downloads.setText(labels[state])
+
+        self.blink_download_button()
+
+        if state in ("success", "error", "cancelled"):
+            self.download_blink_timer.start()
+
+
+    def blink_download_button(self):
+        state = self.download_state
+
+        colors = {
+            "idle": ("#192636", "#192636"),
+            "running": ("#1769E8", "#1769E8"),
+            "success": ("#15803D", "#22C55E"),
+            "error": ("#B91C1C", "#EF4444"),
+            "cancelled": ("#B45309", "#D97706"),
+        }
+
+        self.download_blink_phase = (
+            not self.download_blink_phase
+        )
+
+        color = colors[state][
+            int(self.download_blink_phase)
+        ]
+
+        self.btn_nav_downloads.setStyleSheet(
+            f"""
+            QPushButton#btnNavDownloads {{
+                background-color: {color};
+                color: white;
+                border: none;
+                border-radius: 8px;
+                padding: 14px 16px;
+                text-align: left;
+                font-size: 14px;
+                font-weight: 600;
+            }}
+            QPushButton#btnNavDownloads:hover {{
+                border: 1px solid #94A3B8;
+            }}
+            """
+        )
     
     def update_active_navigation(self, index):
         buttons = [
@@ -1156,6 +1245,23 @@ class MainWindowController(QObject):
         self.btn_nav_search = self.find(QPushButton, "btnNavSearch")
         self.btn_nav_data = self.find(QPushButton, "btnNavData")
         self.btn_nav_settings = self.find(QPushButton, "btnNavSettings")
+        self.btn_nav_downloads = self.find(
+            QPushButton, "btnNavDownloads"
+        )
+
+        self.btn_nav_downloads.clicked.connect(
+            self.show_download_progress
+        )
+
+        self.download_state = "idle"
+        self.download_blink_phase = False
+        self.btn_nav_downloads.hide()
+
+        self.download_blink_timer = QTimer(self.window)
+        self.download_blink_timer.setInterval(650)
+        self.download_blink_timer.timeout.connect(
+            self.blink_download_button
+        )
         self.btn_search = self.find(QPushButton, "btnSearch")
         self.btn_stop_search = QPushButton("■ Sustabdyti paiešką", self.btn_search.parentWidget())
         self.btn_stop_search.setObjectName("btnStopSearch")
@@ -1372,7 +1478,7 @@ class MainWindowController(QObject):
         if self.btn_clear_territory:
             self.btn_clear_territory.clicked.connect(self.clear_territory_file)
         if self.combo_sort:
-            self.combo_sort.currentIndexChanged.connect(self.populate_search_table)
+            self.combo_sort.hide()
         if self.search_table:
             self.search_table.itemSelectionChanged.connect(self.update_selection_count)
         if self.btn_process:
@@ -1486,7 +1592,8 @@ class MainWindowController(QObject):
         if self.spin_max_cloud and "max_cloud" in s:
             self.spin_max_cloud.setValue(max(0, min(100, int(s["max_cloud"]))))
         if self.edit_data_dir:
-            self.edit_data_dir.setText(str(s.get("data_directory") or getattr(config, "DOWNLOAD_BASE_DIR", "")))
+            self.edit_data_dir.setText(s.get("data_directory") or "")
+            # self.edit_data_dir.setText(str(s.get("data_directory") or getattr(config, "DOWNLOAD_BASE_DIR", "")))
         if self.edit_territory:
             self.edit_territory.setText(str(s.get("territory_file") or ""))
         if self.cleanup_checkbox and "cleanup_temp" in s:
@@ -1640,47 +1747,81 @@ class MainWindowController(QObject):
 
     def populate_search_table(self, *_):
         table = self.search_table
+
         if table is None:
             return
+
         rows = list(self.results)
-        sort_index = self.combo_sort.currentIndex() if self.combo_sort else 0
-        if sort_index == 0:
-            rows.sort(key=lambda r: float(r.get("cloud", 0) or 0))
-        elif sort_index == 1:
-            rows.sort(key=lambda r: float(r.get("cloud", 0) or 0), reverse=True)
-        elif sort_index == 2:
-            rows.sort(key=lambda r: float(r.get("coverage", 0) or 0))
-        elif sort_index == 3:
-            rows.sort(key=lambda r: float(r.get("coverage", 0) or 0), reverse=True)
-        elif sort_index == 4:
-            rows.sort(key=lambda r: str(r.get("date", "")), reverse=True)
-        else:
-            rows.sort(key=lambda r: str(r.get("date", "")))
-        # Esminis Qt repaint pataisymas: sustabdomas lentelės piešimas ir signalai
-        # iki kol visi įrašai sukelti. Tai apsaugo nuo recursive repaint įspėjimų.
+
+        header = table.horizontalHeader()
+
+        sort_column = header.sortIndicatorSection()
+        sort_order = header.sortIndicatorOrder()
+
+        if not table.isSortingEnabled():
+            sort_column = 3
+            sort_order = Qt.SortOrder.AscendingOrder
+
         table.setUpdatesEnabled(False)
         table.setSortingEnabled(False)
+
         blocker = QSignalBlocker(table)
+
         try:
             table.clearSelection()
             table.setRowCount(len(rows))
+
             for i, item in enumerate(rows):
-                product_count = item.get("products", "—")
+
+                product_count = item.get("products", 0)
+
                 if isinstance(product_count, (list, tuple, set)):
                     product_count = len(product_count)
-                values = [str(i + 1), str(item.get("date", "")),
-                          f"{float(item.get('coverage', 0) or 0):.2f}",
-                          f"{float(item.get('cloud', 0) or 0):.2f}", str(product_count)]
+
+                values = [
+                    i + 1,
+                    str(item.get("date", "")),
+                    round(float(item.get("coverage", 0) or 0), 2),
+                    round(float(item.get("cloud", 0) or 0), 2),
+                    product_count,
+                ]
+
                 for j, value in enumerate(values):
-                    table.setItem(i, j, QTableWidgetItem(value))
+
+                    cell = QTableWidgetItem()
+
+                    cell.setData(
+                        Qt.ItemDataRole.DisplayRole,
+                        value
+                    )
+
+                    table.setItem(i, j, cell)
+
         finally:
             del blocker
-            table.setSortingEnabled(False)
+            table.setSortingEnabled(True)
+
+            if 0 <= sort_column < table.columnCount():
+                table.sortItems(sort_column, sort_order)
+
             table.setUpdatesEnabled(True)
             table.viewport().update()
-        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+
+        table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+
+        table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+
+        header.setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
+
         self.update_selection_count()
 
     def update_selection_count(self):
@@ -1689,24 +1830,31 @@ class MainWindowController(QObject):
             self.lbl_selected_count.setText(f"Pasirinkta: {selected_rows}")
 
     def require_download_directory(self):
-        path = self.edit_data_dir.text().strip() if self.edit_data_dir else ""
-        if path:
-            try:
-                Path(path).mkdir(parents=True, exist_ok=True)
-                if not Path(path).is_dir():
-                    raise OSError("Nurodytas kelias nėra katalogas.")
-                return True
-            except OSError as exc:
-                QMessageBox.warning(self.window, "Saugojimo katalogas", f"Nepavyko naudoti katalogo:\n{path}\n\n{exc}")
-        answer = QMessageBox.question(
-            self.window, "Nenurodytas saugojimo katalogas",
-            "Prieš atsisiunčiant reikia pasirinkti, kur saugoti Sentinel-2 duomenis.\n\nAtidaryti nustatymus ir pažymėti saugojimo katalogo lauką?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
+        directory = self.edit_data_dir.text().strip()
+
+        if directory and Path(directory).is_dir():
+            return True
+
+        QMessageBox.warning(
+            self.window,
+            "Nepasirinktas katalogas",
+            "Nepasirinktas duomenų saugojimo katalogas.\n\n"
+            "Pasirinkite katalogą, kuriame bus saugomi "
+            "palydoviniai duomenys."
         )
-        if answer == QMessageBox.StandardButton.Yes:
-            self.show_settings_page(highlight="directory")
-        return False
+
+        directory = QFileDialog.getExistingDirectory(
+            self.window,
+            "Pasirinkite duomenų saugojimo katalogą"
+        )
+
+        if not directory:
+            return False
+
+        self.edit_data_dir.setText(directory)
+        self.save_settings()
+
+        return True
 
     def download_selected(self):
         if not self.last_search or not self.results:
@@ -1768,6 +1916,11 @@ class MainWindowController(QObject):
 
 
         self.download_dialog = DownloadProgressDialog(self.window)
+        self.download_dialog.finished.connect(
+            self.on_download_dialog_closed
+        )
+
+        self.set_download_state("running")
         self.download_dialog.stop_requested.connect(
             self.confirm_stop_download
         )
@@ -1805,78 +1958,138 @@ class MainWindowController(QObject):
             self.download_dialog.add_event
         )
         self.download_worker.succeeded.connect(self.on_download_success)
-        self.download_worker.failed.connect(self.on_worker_error)
+        self.download_worker.failed.connect(self.on_download_error)
         self.download_worker.finished.connect(self.download_thread.quit)
         self.download_thread.finished.connect(self.download_worker.deleteLater)
         self.download_thread.finished.connect(self.on_download_finished)
         self.download_thread.start()
 
     @Slot(str)
+    def on_download_error(self, message):
+        dialog = self.download_dialog
+
+        if dialog is not None:
+            dialog.log.appendPlainText(
+                f"[KLAIDA] {message}"
+            )
+
+            dialog.status_label.setText(
+                "Atsisiuntimas nepavyko."
+            )
+
+            dialog.finish()
+
+        self.set_status("Atsisiuntimas nepavyko.")
+        self.set_download_state("error")
+        self.refresh_data()
+
+        if dialog is not None and dialog.isVisible():
+            self.download_blink_timer.stop()
+
     @Slot(object)
     def on_download_success(self, summary):
         failed = summary.get("failed", [])
         skipped = summary.get("skipped", [])
         successful = summary.get("successful", [])
+        cancelled = summary.get("cancelled", False)
 
-        if summary.get("cancelled"):
-            deleted = summary.get("deleted", [])
+        dialog = self.download_dialog
 
-            message = (
-                "Atsisiuntimas sustabdytas.\n\n"
-                f"Naujai atsisiųsta: {len(successful)}\n"
-                f"Jau buvo kataloge: {len(skipped)}\n"
-                f"Ištrinta šios sesijos failų: {len(deleted)}\n"
-                f"Nepavyko: {len(failed)}\n\n"
-                f"Katalogas: {summary.get('directory', '—')}"
-            )
+        if cancelled:
+            state = "cancelled"
+            heading = "Atsisiuntimas sustabdytas."
+        elif failed or not summary.get("complete"):
+            state = "error"
+            heading = "Atsisiuntimas baigtas su klaidomis."
+        else:
+            state = "success"
+            heading = "Atsisiuntimas sėkmingai baigtas."
 
-            if getattr(self, "download_dialog", None):
-                self.download_dialog.add_event(
-                    message, {"event": "cancelled", "summary": summary}
+        message = (
+            f"{heading}\n\n"
+            f"Naujai atsisiųsta: {len(successful)}\n"
+            f"Jau buvo: {len(skipped)}\n"
+            f"Nepavyko: {len(failed)}\n"
+            f"Ištrinta: {len(summary.get('deleted', []))}\n\n"
+            f"Katalogas: {summary.get('directory', '—')}"
+        )
+
+        visible = dialog.isVisible() and not dialog.isMinimized()
+
+        dialog.add_event(
+            message,
+            {
+                "event": "cancelled" if cancelled else "complete",
+                "summary": summary
+            }
+        )
+
+        dialog.finish()
+        dialog.status_label.setText(heading)
+
+        self.set_status(heading)
+        self.refresh_data()
+        self.set_download_state(state)
+
+        if visible:
+            self.download_blink_timer.stop()
+
+            if state == "success":
+                dialog.accept()
+
+                QMessageBox.information(
+                    self.window,
+                    "Atsisiuntimo rezultatas",
+                    message
                 )
 
-            self.set_status("Atsisiuntimas sustabdytas.")
-            self.refresh_data()
+
+    def show_download_progress(self):
+        dialog = getattr(self, "download_dialog", None)
+
+        if dialog is None:
             QMessageBox.information(
-                self.window, "Atsisiuntimas sustabdytas", message
+                self.window,
+                "Atsisiuntimai",
+                "Šiuo metu atsisiuntimų nėra."
             )
             return
 
-        if failed:
-            message = (
-                f"Atsisiuntimas baigtas su klaidomis.\n\n"
-                f"Naujai atsisiųsta: {len(successful)}\n"
-                f"Jau buvo: {len(skipped)}\n"
-                f"Nepavyko: {len(failed)}\n\n"
-                f"Katalogas: {summary.get('directory', '—')}"
-            )
-        else:
-            message = (
-                f"Atsisiuntimas baigtas.\n\n"
-                f"Naujai atsisiųsta: {len(successful)}\n"
-                f"Jau buvo: {len(skipped)}\n"
-                f"Katalogas: {summary.get('directory', '—')}"
-            )
+        dialog.showNormal()
+        dialog.raise_()
+        dialog.activateWindow()
 
-        if getattr(self, "download_dialog", None):
-            self.download_dialog.add_event(
-                message, {"event": "complete", "summary": summary}
-            )
+        self.download_blink_timer.stop()
 
-        self.set_status(message)
-        self.refresh_data()
-        QMessageBox.information(self.window, "Atsisiuntimo rezultatas", message)
+    def on_download_dialog_closed(self, result):
+        if self.download_state == "running":
+            return
 
-    @Slot()
+        dialog = getattr(self, "download_dialog", None)
+
+        self.download_dialog = None
+        self.set_download_state("idle")
+
+        if dialog is not None:
+            dialog.deleteLater()
+
+        if self.download_thread is None:
+            self.btn_download.setEnabled(True)
+    
+
     @Slot()
     def on_download_finished(self):
         if self.download_thread:
             self.download_thread.deleteLater()
+
         self.download_thread = None
         self.download_worker = None
         self.download_control = None
+
         if self.btn_download:
-            self.btn_download.setEnabled(True)
+            self.btn_download.setEnabled(
+                self.download_state == "idle"
+            )
 
     def show_data_page(self):
         self.pages.setCurrentIndex(1)
@@ -2012,6 +2225,10 @@ class MainWindowController(QObject):
 
 
     def refresh_data(self):
+        if not self.edit_data_dir.text().strip():
+            if self.data_table:
+                self.data_table.setRowCount(0)
+            return
         try:
             dates = get_downloaded_dates()
         except Exception as exc:
@@ -2030,6 +2247,7 @@ class MainWindowController(QObject):
         table.setSortingEnabled(False)
         table.setUpdatesEnabled(False)
         try:
+            table.setColumnCount(6)
             table.setRowCount(len(dates))
             product_count = processed_count = 0
             for row, item in enumerate(dates):
@@ -2048,12 +2266,26 @@ class MainWindowController(QObject):
                     folder_name = Path(dataset_path).parent.name
                     territory_name = folder_name.split("__")[0]
 
+                downloaded_at = item.get("downloaded_at")
+                downloaded_text = "—"
+
+                if downloaded_at:
+                    try:
+                        downloaded_text = (
+                            datetime.fromisoformat(downloaded_at)
+                            .astimezone()
+                            .strftime("%Y-%m-%d %H:%M")
+                        )
+                    except (ValueError, TypeError):
+                        pass
+
                 values = [
                     str(territory_name),
                     str(item.get("date", "")),
                     str(count),
                     status,
-                    dataset_path
+                    dataset_path,
+                    downloaded_text
                 ]
 
                 for col, value in enumerate(values):
@@ -2088,10 +2320,12 @@ class MainWindowController(QObject):
             "Data",
             "Produktai",
             "Būsena",
-            "Katalogas"
+            "Katalogas",
+            "Atsisiųsta"
         ])
 
         table.setColumnHidden(4, True)
+        table.setColumnHidden(5, False)
 
         table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
@@ -2664,7 +2898,7 @@ def load_window():
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("Sentinel-2 LT")
+    app.setApplicationName("DL")
     try:
         window = load_window()
         controller = MainWindowController(window)
@@ -2672,7 +2906,7 @@ def main():
         window.show()
         return app.exec()
     except Exception as exc:
-        QMessageBox.critical(None, "Sentinel-2 LT paleidimo klaida", str(exc))
+        QMessageBox.critical(None, "app'so paleidimo klaida", str(exc))
         raise
 
 

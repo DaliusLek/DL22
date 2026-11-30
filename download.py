@@ -3,7 +3,7 @@ import requests
 
 # from config import DOWNLOAD_BASE_DIR
 import config
-
+from auth import get_download_token
 
 def prepare_downloads(selected_products):
 
@@ -594,12 +594,37 @@ def download_products(
                 break
 
             try:
-                with session.get(
+                token = get_download_token()
+
+                session.headers["Authorization"] = f"Bearer {token}"
+
+                response = session.get(
                     url,
                     stream=True,
                     timeout=(15, 120),
                     allow_redirects=True,
-                ) as response:
+                )
+
+                if response.status_code == 401:
+                    response.close()
+
+                    report(
+                        "Atnaujinama Copernicus sesija...",
+                        event="auth",
+                    )
+
+                    token = get_download_token(force_refresh=True)
+
+                    session.headers["Authorization"] = f"Bearer {token}"
+
+                    response = session.get(
+                        url,
+                        stream=True,
+                        timeout=(15, 120),
+                        allow_redirects=True,
+                    )
+
+                with response:
                     response.raise_for_status()
                     total_size = int(response.headers.get("content-length", 0))
                     downloaded = 0

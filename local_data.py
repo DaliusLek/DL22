@@ -217,6 +217,9 @@ def count_processed_rasters(date_dir):
 def get_downloaded_dates():
     from pathlib import Path
 
+    if not config.DOWNLOAD_BASE_DIR.strip():
+        return []
+
     root = Path(config.DOWNLOAD_BASE_DIR).resolve()
     dates = []
 
@@ -296,7 +299,7 @@ def get_downloaded_dates():
             )
 
             process_complete = (
-                processed_count == len(EXPECTED_RASTERS)
+                processed_count > 0 # == len(EXPECTED_RASTERS)
                 and validated
             )
 

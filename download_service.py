@@ -6,7 +6,7 @@ from product_selection import (
 )
 
 from download import prepare_downloads, download_products, DownloadControl
-from metadata import save_metadata
+from metadata import save_metadata, set_download_timestamp
 from auth import get_download_token
 
 
@@ -145,7 +145,7 @@ def start_date_download(
         ),
     )
 
-    return download_products(
+    summary = download_products(
         downloads,
         selected_date,
         token,
@@ -153,6 +153,17 @@ def start_date_download(
         cancel_control=cancel_control,
         dataset_dir=download_plan["dataset_dir"],
     )
+
+    if (
+        summary.get("complete")
+        and summary.get("successful")
+        and len(downloads) == len(download_plan["selected_products"])
+    ):
+        set_download_timestamp(
+            download_plan["dataset_dir"]
+        )
+
+    return summary
 
 
 

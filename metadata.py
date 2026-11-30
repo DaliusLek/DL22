@@ -199,3 +199,31 @@ def set_validation_status(date, validated, data_dir=None):
     except Exception as error:
         print(f"Nepavyko išsaugoti validavimo būsenos: {error}")
         return False
+
+def set_download_timestamp(dataset_dir):
+    from datetime import datetime
+
+    metadata_path = os.path.join(
+        dataset_dir, "metadata.json"
+    )
+
+    with open(metadata_path, "r", encoding="utf-8") as file:
+        metadata = json.load(file)
+
+    metadata["downloaded_at"] = (
+        datetime.now().astimezone().isoformat(
+            timespec="seconds"
+        )
+    )
+
+    temp_path = metadata_path + ".tmp"
+
+    with open(temp_path, "w", encoding="utf-8") as file:
+        json.dump(
+            metadata,
+            file,
+            indent=4,
+            ensure_ascii=False
+        )
+
+    os.replace(temp_path, metadata_path)

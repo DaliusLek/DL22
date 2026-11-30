@@ -13,7 +13,7 @@ DEFAULT_SETTINGS = {
     "max_cloud": 100,
     "min_coverage": 90,
     "max_cloud_over_lt": 20,
-    "download_base_dir": "downloads"
+    "download_base_dir": ""
 }
 
 
@@ -54,9 +54,11 @@ def validate_settings(settings):
                 f"{key} turi buti intervale nuo 0 iki 100."
             )
 
-    for key in ("aoi_file", "download_base_dir"):
-        if not isinstance(settings[key], str) or not settings[key].strip():
-            raise SettingsError(f"{key} turi buti netuscias kelias.")
+    if not isinstance(settings["aoi_file"], str) or not settings["aoi_file"].strip():
+        raise SettingsError("aoi_file turi buti netuscias kelias.")
+
+    if not isinstance(settings["download_base_dir"], str):
+        raise SettingsError("download_base_dir turi buti tekstas.")
 
     return settings
 

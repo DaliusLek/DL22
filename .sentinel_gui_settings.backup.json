@@ -1,0 +1,10 @@
+{
+  "start_date": "2026-10-01",
+  "end_date": "2026-11-23",
+  "min_coverage": 96,
+  "max_cloud": 5,
+  "data_directory": "C:/Users/daliu/Desktop/New",
+  "territory_file": "C:/Users/daliu/Documents/Bela2/34.geojson",
+  "cleanup_temp": true,
+  "territory_name": "R34"
+}
