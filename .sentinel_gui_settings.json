@@ -2,7 +2,7 @@
   "start_date": "2026-10-15",
   "end_date": "2026-12-07",
   "min_coverage": 90,
-  "max_cloud": 10,
+  "max_cloud": 50,
   "data_directory": "C:/Users/daliu/Desktop/New",
   "territory_file": "C:/Users/daliu/Documents/Bela2/89.geojson",
   "cleanup_temp": true,
