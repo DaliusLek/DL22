@@ -69,8 +69,6 @@ def save_metadata(
 
     if metadata and identity_changed:
 
-        # Neleidžiame pakeisti jau apdoroto arba
-        # išvalyto rinkinio tapatybės.
         processed_dir = os.path.join(
             dataset_dir,
             "processed"

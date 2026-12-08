@@ -14,7 +14,6 @@ def cleanup_processed_date(date, data_dir, selected_rasters=None, selected_indic
     root = Path(data_dir).resolve()
     date_dir = (root / date).resolve()
 
-    # Apsauga nuo netinkamo datos katalogo
     if (
         date_dir.parent != root
         or date_dir == root
@@ -45,8 +44,6 @@ def cleanup_processed_date(date, data_dir, selected_rasters=None, selected_indic
     if not (date_dir / "aoi.geojson").is_file():
         raise RuntimeError("Nerastas rinkinio aoi.geojson.")
 
-    # Tikriname tik pasirinktas ir indeksams būtinas juostas.
-    # Importuojame lengvą priklausomybių žemėlapį be QGIS importo.
     requirements = {
         "NDVI": {"B04_10m", "B08_10m"},
         "NDMI": {"B08_10m", "B11_20m"},
@@ -117,7 +114,6 @@ def cleanup_processed_date(date, data_dir, selected_rasters=None, selected_indic
                 or index_path.stat().st_size == 0):
             raise RuntimeError(f"Trūksta indekso rezultato: {index_name}")
 
-    # Iš pradžių sudarome tikslų šalinamų failų sąrašą.
     zip_files = [
         p for p in date_dir.iterdir()
         if p.is_file()

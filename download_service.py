@@ -1,3 +1,5 @@
+import os
+import threading
 
 from product_selection import (
     analyse_products,
@@ -9,12 +11,15 @@ from download import prepare_downloads, download_products, DownloadControl
 from metadata import save_metadata, set_download_timestamp
 from auth import get_download_token
 
+territory_registry_lock = threading.RLock()
+
 
 def prepare_date_download(
     products,
     selected,
     geometry,
     territory_name="Teritorija",
+    data_directory=None,
 ):
     """
     Analizuoja pasirinktą datą ir paruošia atsisiuntimą.
@@ -34,27 +39,39 @@ def prepare_date_download(
 
     territory_hash = geometry_id(geometry)
 
-    # territory_name = "Teritorija"
-    territory_name = (
-        find_territory_name(
-            config.DOWNLOAD_BASE_DIR, territory_hash
+    if data_directory is None:
+        data_directory = config.DOWNLOAD_BASE_DIR
+
+    if not data_directory or not str(data_directory).strip():
+        raise ValueError(
+            "Nepasirinktas duomenų saugojimo katalogas."
         )
-        or str(territory_name).strip()
-        or "Teritorija"
-    )
 
-    dataset_dir = get_dataset_dir(
-        config.DOWNLOAD_BASE_DIR,
-        selected_date,
-        territory_name,
-        territory_hash
-    )
+    data_directory = os.path.abspath(data_directory)
 
-    save_territory_name(
-        config.DOWNLOAD_BASE_DIR,
-        territory_hash,
-        territory_name
-    )
+    with territory_registry_lock:
+
+        territory_name = (
+            find_territory_name(
+                data_directory,
+                territory_hash
+            )
+            or str(territory_name).strip()
+            or "Teritorija"
+        )
+
+        dataset_dir = get_dataset_dir(
+            data_directory,
+            selected_date,
+            territory_name,
+            territory_hash
+        )
+
+        save_territory_name(
+            data_directory,
+            territory_hash,
+            territory_name
+        )
 
     dataset_id = get_dataset_id(
         selected_date,
@@ -82,6 +99,12 @@ def prepare_date_download(
     downloads = prepare_downloads(
         selected_products
     )
+
+    if not downloads or len(downloads) != len(selected_products):
+        raise RuntimeError(
+            "Ne visiems pasirinktiems produktams "
+            "rastos atsisiuntimo nuorodos."
+        )
 
     return {
         "date": selected_date,

@@ -11,13 +11,13 @@ import sys
 import os
 import traceback
 import threading
+import copy
 from datetime import date, datetime
 from auth import is_logged_in
 from pathlib import Path
 
 from processing_options import ProcessingOptionsWidget
 
-# from PySide6.QtCore import QObject, QThread, Signal, Slot, QFile, QUrl, QDate, QSignalBlocker, Qt, QSize, QEvent
 from PySide6.QtCore import (
     QObject, QThread, Signal, Slot, QFile, QUrl,
     QDate, QSignalBlocker, Qt, QSize, QEvent,
@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from search_service import run_search
-from download_service import prepare_date_download, start_date_download, save_date_metadata
+from download_service import prepare_date_download, start_date_download, save_date_metadata, territory_registry_lock
 from local_data import get_downloaded_dates
 import config
 from download import DownloadControl
@@ -68,10 +68,6 @@ def apply_backend_settings(settings):
     _set_existing_attrs(config, ("MIN_COVERAGE", "MIN_COVERAGE_PERCENT"), min_cov)
     _set_existing_attrs(config, ("MAX_CLOUD_OVER_LT",), max_cloud)
     _set_existing_attrs(config, ("DOWNLOAD_BASE_DIR", "DOWNLOAD_DIR", "DATA_DIRECTORY"), data_dir)
-    # if territory:
-    #     _set_existing_attrs(config, ("AOI_FILE", "TERRITORY_FILE"), territory)
-
-    # Kai kiti moduliai naudoja `from config import ...`, pakeičiame ir jų lokalias reikšmes.
     for module_name, module in list(sys.modules.items()):
         if module is None:
             continue
@@ -174,51 +170,10 @@ class DownloadProgressDialog(QDialog):
         self.close_button.clicked.connect(self.accept)
         layout.addWidget(self.close_button)
 
-    # @Slot(str, object)
-    # def add_event(self, message, details):
-    #     self.log.appendPlainText(message)
-    #     event = details.get("event", "")
-
-    #     if event == "progress":
-    #         percent = details.get("percent")
-    #         if percent is not None:
-    #             self.progress.setValue(int(percent))
-
-    #         product = details.get("product", "")
-    #         self.status_label.setText(
-    #             f"Siunčiama: {product}"
-    #         )
-
-    #     elif event == "product_complete":
-    #         self.progress.setValue(100)
-    #         self.status_label.setText(
-    #             f"Baigta: {details.get('product', '')}"
-    #         )
-
-    #     elif event == "product_start":
-    #         self.progress.setValue(0)
-    #         self.status_label.setText(
-    #             f"Pradedama: {details.get('product', '')}"
-    #         )
-
-    #     elif event == "complete":
-    #         summary = details.get("summary", {})
-    #         self.progress.setValue(100)
-    #         self.status_label.setText(
-    #             f"Baigta. Nepavyko: {len(summary.get('failed', []))}"
-    #         )
-    #         self.close_button.setEnabled(True)
-
-    #     self.log.verticalScrollBar().setValue(
-    #         self.log.verticalScrollBar().maximum()
-    #     )
-
     @Slot(str, object)
     def add_event(self, message, details):
         event = details.get("event", "")
 
-        # Progreso pranešimus rodome atnaujindami esamą tekstą,
-        # o ne pridėdami naują eilutę.
         if event == "progress":
             index = details.get("index", 0)
             total = details.get("total", 0)
@@ -242,7 +197,6 @@ class DownloadProgressDialog(QDialog):
 
             return
 
-        # Į logą dedame tik svarbius įvykius.
         self.log.appendPlainText(message)
 
         if event == "product_start":
@@ -273,18 +227,24 @@ class DownloadProgressDialog(QDialog):
 
         elif event == "complete":
             summary = details.get("summary", {})
-            self.progress.setValue(100)
+
+            if summary.get("complete"):
+                self.progress.setValue(100)
+
             self.status_label.setText(
                 f"Atsisiuntimas baigtas. "
                 f"Nepavyko: {len(summary.get('failed', []))}"
             )
-            self.close_button.setEnabled(True)
+
+            self.stop_button.setEnabled(False)
 
         elif event == "cancelled":
-            summary = details.get("summary", {})
-            self.status_label.setText("Atsisiuntimas sustabdytas.")
+
+            self.status_label.setText(
+                "Atsisiuntimas sustabdytas."
+            )
+
             self.stop_button.setEnabled(False)
-            self.close_button.setEnabled(True)
 
         self.log.verticalScrollBar().setValue(
             self.log.verticalScrollBar().maximum()
@@ -329,37 +289,6 @@ class SearchWorker(QObject):
             self.finished.emit()
 
 
-# class DownloadWorker(QObject):
-#     succeeded = Signal(str)
-#     failed = Signal(str)
-#     finished = Signal()
-
-#     def __init__(self, products, selected, geometry, settings):
-#         super().__init__()
-#         self.products = products
-#         self.selected = selected
-#         self.geometry = geometry
-#         self.settings = dict(settings)
-
-#     @Slot()
-#     def run(self):
-#         try:
-#             apply_backend_settings(self.settings)
-#             plan = prepare_date_download(self.products, self.selected, self.geometry)
-#             # save_date_metadata(plan)
-#             outcome = start_date_download(plan)
-#             # Kai senas servisas grąžina aiškų False, apie tai nepranešame kaip apie sėkmę.
-#             if outcome is False:
-#                 raise RuntimeError("Atsisiuntimo servisas nurodė, kad atsisiuntimas nepavyko.")
-#             save_date_metadata(plan)
-#             self.succeeded.emit(f"Datos {plan.get('date', self.selected.get('date', '—'))} atsisiuntimo funkcija baigė darbą.")
-#         except Exception as exc:
-#             self.failed.emit(f"{exc}\n\n{traceback.format_exc()}")
-#         finally:
-#             self.finished.emit()
-
-
-
 class DownloadWorker(QObject):
     progress = Signal(str, object)
     succeeded = Signal(object)
@@ -381,7 +310,6 @@ class DownloadWorker(QObject):
     @Slot()
     def run(self):
         try:
-            apply_backend_settings(self.settings)
 
             self.progress.emit(
                 "Ruošiamas produktų atsisiuntimo planas…",
@@ -389,11 +317,9 @@ class DownloadWorker(QObject):
             )
 
             plan = prepare_date_download(
-                self.products, self.selected, self.geometry, self.territory_name
+                self.products, self.selected, self.geometry, self.territory_name, data_directory=self.settings["data_directory"]
             )
 
-            # Patikriname tapatybę PRIEŠ atsisiunčiant gigabaitus.
-            # Metaduomenys saugomi ir dalinio atsisiuntimo atveju.
             save_date_metadata(plan)
 
             summary = start_date_download(
@@ -411,10 +337,156 @@ class DownloadWorker(QObject):
             self.failed.emit(f"{exc}\n\n{traceback.format_exc()}")
 
         finally:
-            # Slaptažodžio nebesaugome ilgiau nei reikia.
             self.password = None
             self.finished.emit()
 
+class DownloadJob(QObject):
+
+    def __init__(
+        self, controller, key, name,
+        date_text, worker, control
+    ):
+        super().__init__(controller)
+
+        self.controller = controller
+        self.key = key
+        self.name = name
+        self.date = date_text
+
+        self.worker = worker
+        self.control = control
+        self.state = "running"
+
+        self.thread = QThread(self)
+
+        self.dialog = DownloadProgressDialog(
+            controller.window
+        )
+
+        self.dialog.setWindowTitle(
+            f"Atsisiuntimas – {name} – {date_text}"
+        )
+
+        self.dialog.stop_requested.connect(
+            self.stop
+        )
+
+        self.dialog.finished.connect(
+            self.closed
+        )
+
+        self.dialog.progress.valueChanged.connect(
+            controller.refresh_download_list
+        )
+
+        worker.moveToThread(self.thread)
+
+        self.thread.started.connect(worker.run)
+
+        worker.progress.connect(
+            self.dialog.add_event
+        )
+
+        worker.succeeded.connect(self.success)
+        worker.failed.connect(self.error)
+
+        worker.finished.connect(self.thread.quit)
+
+        self.thread.finished.connect(
+            worker.deleteLater
+        )
+
+        self.thread.finished.connect(
+            self.thread_done
+        )
+
+    @Slot()
+    def stop(self):
+        self.controller.confirm_stop_download(self)
+
+    @Slot(object)
+    def success(self, summary):
+
+        if summary.get("cancelled"):
+            self.state = "cancelled"
+            heading = "Atsisiuntimas sustabdytas."
+
+        elif summary.get("complete"):
+            self.state = "success"
+            heading = "Atsisiuntimas baigtas."
+
+        else:
+            self.state = "error"
+            heading = "Atsisiuntimas baigtas su klaidomis."
+
+        message = (
+            f"{heading}\n\n"
+            f"Naujai atsisiųsta: "
+            f"{len(summary.get('successful', []))}\n"
+            f"Jau buvo: "
+            f"{len(summary.get('skipped', []))}\n"
+            f"Nepavyko: "
+            f"{len(summary.get('failed', []))}\n"
+            f"Ištrinta: "
+            f"{len(summary.get('deleted', []))}\n\n"
+            f"Katalogas: "
+            f"{summary.get('directory', '—')}"
+        )
+
+        self.dialog.log.appendPlainText(message)
+        self.dialog.status_label.setText(heading)
+        self.dialog.stop_button.setEnabled(False)
+
+        if self.state == "success":
+            self.dialog.progress.setValue(100)
+
+        self.controller.download_jobs_changed()
+
+    @Slot(str)
+    def error(self, message):
+
+        self.state = "error"
+
+        self.dialog.log.appendPlainText(
+            f"[KLAIDA] {message}"
+        )
+
+        self.dialog.status_label.setText(
+            "Atsisiuntimas nepavyko."
+        )
+
+        self.dialog.stop_button.setEnabled(False)
+
+        self.controller.download_jobs_changed()
+
+    @Slot()
+    def thread_done(self):
+
+        self.worker = None
+
+        self.thread.deleteLater()
+        self.thread = None
+
+        self.dialog.finish()
+
+        self.controller.download_jobs_changed()
+        self.controller.refresh_data()
+
+    @Slot(int)
+    def closed(self, result):
+
+        if self.thread is not None:
+            return
+
+        self.controller.download_jobs.pop(
+            self.key, None
+        )
+
+        self.dialog.deleteLater()
+
+        self.controller.download_jobs_changed()
+
+        self.deleteLater()
 
 class ProcessingWorker(QObject):
     progress = Signal(int, str, str)
@@ -444,7 +516,6 @@ class ProcessingWorker(QObject):
 
             date_text = self.date_text
 
-            # 1. Išarchyvavimas
             self.progress.emit(
                 5, "Išarchyvavimas",
                 "Ruošiami Sentinel-2 produktai"
@@ -484,7 +555,6 @@ class ProcessingWorker(QObject):
                 f"praleista: {extraction['skipped']}"
             )
 
-            # 2. QGIS apdorojimas
             self.progress.emit(
                 15, "QGIS apdorojimas",
                 "Apdorojami ir apkarpomi rastrai"
@@ -533,7 +603,6 @@ class ProcessingWorker(QObject):
 
             self.log.emit("[OK] QGIS apdorojimas baigtas")
 
-            # 3. Validavimas
             self.progress.emit(
                 90, "Validavimas",  
                 "Tikrinami sugeneruoti rastrai"
@@ -563,8 +632,6 @@ class ProcessingWorker(QObject):
             self.log.emit("[OK] Validavimas baigtas")
 
 
-            # Valymas vykdomas tik po patvirtinimo GUI gijoje.
-            # Darbinė gija neturi rodyti QMessageBox.
 
             self.progress.emit(
                 100, "Baigta",
@@ -628,7 +695,6 @@ class SatelliteBanner(QObject):
         if not self.image.isNull():
             painter = QPainter(canvas)
 
-            # Nuotrauka uzpildo banerio plota
             scaled = self.image.scaled(
                 width,
                 height,
@@ -640,7 +706,6 @@ class SatelliteBanner(QObject):
             y = (height - scaled.height()) // 2
             painter.drawPixmap(x, y, scaled)
 
-            # Baltas perejimas is kaires i desine
             gradient = QLinearGradient(0, 0, width, 0)
             gradient.setColorAt(0.0, QColor(243, 246, 251, 255))
             gradient.setColorAt(0.38, QColor(243, 246, 251, 255))
@@ -730,7 +795,6 @@ class MainWindowController(QObject):
     def setup_data_table_hover(self):
         table = self.find(QTableWidget, "tableLocalProducts")
 
-        # Pasirenkama visa eilutė, o ne atskiras langelis
         table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
@@ -739,16 +803,13 @@ class MainWindowController(QObject):
             QAbstractItemView.SelectionMode.SingleSelection
         )
 
-        # Rankytės kursorius ant įrašų
         table.viewport().setCursor(
             Qt.CursorShape.PointingHandCursor
         )
 
-        # Sekame pelės judėjimą
         table.setMouseTracking(True)
         table.viewport().setMouseTracking(True)
 
-        # Išsaugome, kuri eilutė paryškinta
         self.hovered_data_row = -1
 
         table.cellEntered.connect(self.on_data_table_hover)
@@ -783,7 +844,7 @@ class MainWindowController(QObject):
                     item.setBackground(QColor("transparent"))
     
     def setup_data_page_style(self):
-        # Antrastes
+        # antrastes
         title = self.find(QLabel, "lblDataTitle")
         subtitle = self.find(QLabel, "lblDataSubtitle")
 
@@ -798,7 +859,6 @@ class MainWindowController(QObject):
             font-size: 12px;
         """)
 
-        # Statistikos korteles
         card_names = [
             "frameDataProductCount",
             "frameDataDiskUsage",
@@ -820,7 +880,6 @@ class MainWindowController(QObject):
                 }
             """)
 
-        # Statistikos skaiciai
         for name in [
             "lblDataProductCount",
             "lblDataDiskUsage",
@@ -835,7 +894,6 @@ class MainWindowController(QObject):
                 border: none;
             """)
 
-        # Mygtukai
         primary_buttons = [
             "btnProcessSelected",
         ]
@@ -880,7 +938,6 @@ class MainWindowController(QObject):
                 }
             """)
 
-        # Duomenu lentele
         table = self.find(QTableWidget, "tableLocalProducts")
 
         table.setShowGrid(False)
@@ -923,7 +980,6 @@ class MainWindowController(QObject):
                 font-weight: bold;
             }
         """)
-                # Sekciju pavadinimai
         for name in ["lblDataListTitle"]:
             label = self.find(QLabel, name)
             label.setStyleSheet("""
@@ -936,7 +992,6 @@ class MainWindowController(QObject):
 
     
     def setup_settings_page_style(self):
-        # Puslapio antraste
         title = self.find(QLabel, "lblSettingsTitle")
         subtitle = self.find(QLabel, "lblSettingsSubtitle")
 
@@ -953,7 +1008,6 @@ class MainWindowController(QObject):
             background: transparent;
         """)
 
-        # Pagrindines korteles
         for name in [
             "frameSettingsPaths",
             "frameSettingsProcessing",
@@ -967,7 +1021,6 @@ class MainWindowController(QObject):
                 }
             """)
 
-        # Sekciju pavadinimai
         for name in [
             "lblSettingsPathsTitle",
             "lblSettingsProcessingTitle",
@@ -981,7 +1034,6 @@ class MainWindowController(QObject):
                 border: none;
             """)
 
-        # Lauku pavadinimai
         for name in [
             "lblSettingsDataDirectoryCaption",
             "lblTerritoryCaption",
@@ -995,7 +1047,6 @@ class MainWindowController(QObject):
                 border: none;
             """)
 
-        # Teksto ivesties laukai
         for name in [
             "editDataDirectory",
             "editTerritoryFile",
@@ -1024,7 +1075,6 @@ class MainWindowController(QObject):
                 }
             """)
 
-        # Antriniai mygtukai
         for name in [
             "btnBrowseDataDirectory",
             "btnBrowseTerritoryFile",
@@ -1055,7 +1105,6 @@ class MainWindowController(QObject):
                 }
             """)
 
-        # Pagrindinis mygtukas
         button = self.find(
             QPushButton, "btnClearTerritoryFile"
         )
@@ -1084,7 +1133,6 @@ class MainWindowController(QObject):
             }
         """)
 
-        # Laikinuju failu valymo parinktis
         checkbox = self.find(
             QCheckBox, "chkCleanupTemp"
         )
@@ -1117,7 +1165,6 @@ class MainWindowController(QObject):
             }
         """)
 
-        # Pagalbiniai tekstai
         for name in [
             "lblTerritoryHint",
             "lblCleanupHint",
@@ -1168,7 +1215,6 @@ class MainWindowController(QObject):
         """)
 
         
-        # Surandame tikrąjį mygtukų išdėstymą iš .ui failo.
         buttons_layout = self.window.findChild(
             QHBoxLayout,
             "horizontalLayout_7"
@@ -1179,7 +1225,6 @@ class MainWindowController(QObject):
                 "Nerastas horizontalLayout_7 išdėstymas."
             )
 
-        # Surandame Apdoroti mygtuko poziciją.
         index = buttons_layout.indexOf(self.btn_process)
 
         if index < 0:
@@ -1187,7 +1232,6 @@ class MainWindowController(QObject):
                 "btnProcessSelected nerastas horizontalLayout_7."
             )
 
-        # Pridedame pasirinkimų mygtuką prieš Apdoroti.
         buttons_layout.insertWidget(
             index,
             self.btn_processing_options
@@ -1206,7 +1250,32 @@ class MainWindowController(QObject):
 
     def eventFilter(self, watched, event):
         if (
-            watched is self.data_table.viewport()
+            watched is self.window
+            and event.type() == QEvent.Type.Close
+        ):
+
+            active_count = sum(
+                job.thread is not None
+                for job in self.download_jobs.values()
+            )
+
+            if active_count > 0:
+
+                QMessageBox.warning(
+                    self.window,
+                    "Vyksta atsisiuntimai",
+                    f"Aktyvių atsisiuntimų: {active_count}.\n\n"
+                    "Prieš uždarydami programą užbaikite "
+                    "arba sustabdykite atsisiuntimus."
+                )
+
+                event.ignore()
+                return True
+            
+        if (
+            # watched is self.data_table.viewport()
+            getattr(self, "data_table", None) is not None
+            and watched is self.data_table.viewport()
             and event.type() == QEvent.Type.Leave
         ):
             self.hovered_data_row = -1
@@ -1223,11 +1292,15 @@ class MainWindowController(QObject):
 
     def __init__(self, window):
         super().__init__(window)
+        self.download_jobs = {}
+        self.download_list = None
+        self.download_rows = []
         self.territory_name = ""
         self.window = window
         self.search_thread = self.search_worker = None
-        self.download_thread = self.download_worker = None
+        # self.download_thread = self.download_worker = None
         self.processing_thread = None
+        self.processing_dataset_path = None
         self.processing_worker = None
         self.processing_elapsed = QElapsedTimer()
         self.processing_timer = QTimer(self)
@@ -1256,6 +1329,7 @@ class MainWindowController(QObject):
         self.download_state = "idle"
         self.download_blink_phase = False
         self.btn_nav_downloads.hide()
+        self.window.installEventFilter(self)
 
         self.download_blink_timer = QTimer(self.window)
         self.download_blink_timer.setInterval(650)
@@ -1297,7 +1371,7 @@ class MainWindowController(QObject):
         self.btn_clear_territory = self.find(QPushButton, "btnClearTerritoryFile")
         self.btn_process = self.find(QPushButton, "btnProcessSelected")
         self.setup_processing_options()
-        # Apdorojimo skydelio elementai
+
         self.processing_frame = self.find(QFrame, "frameProcessingProgress")
         self.processing_bar = self.find(QProgressBar, "progressProcessing")
         self.processing_status = self.find(QLabel, "lblProcessingStatus")
@@ -1350,7 +1424,6 @@ class MainWindowController(QObject):
             raise RuntimeError("Nerasti būtini GUI elementai. Patikrink .ui failo objectName reikšmes.")
 
         self.setup_defaults_and_settings()
-                # Navigacijos ikoneles
         icon_dir = BASE_DIR / "assets" / "icons"
 
         nav_icons = [
@@ -1360,7 +1433,6 @@ class MainWindowController(QObject):
         ]
 
 
-        # Lietuvos konturas soniniame meniu
         self.lbl_lithuania_map = self.find(
             QLabel, "lblLithuaniaMap"
         )
@@ -1372,7 +1444,6 @@ class MainWindowController(QObject):
             pixmap = QPixmap(str(map_path))
 
             if not pixmap.isNull():
-                # Sukuriame sviesu kontura pagal PNG permatomuma
                 colored = QPixmap(pixmap.size())
                 colored.fill(Qt.GlobalColor.transparent)
 
@@ -1395,7 +1466,6 @@ class MainWindowController(QObject):
                     )
                 )
 
-                # Palydovinis baneris paieskos puslapyje
         banner_frame = self.find(QFrame, "frameSearchBanner")
 
         banner_path = (
@@ -1408,10 +1478,8 @@ class MainWindowController(QObject):
         )
 
 
-        # Turimu duomenu puslapio dizainas
         self.setup_data_page_style()
         self.setup_settings_page_style()
-        # Pradinė apdorojimo skydelio būsena
         if self.processing_frame is None:
             raise RuntimeError(
                 "Nerastas frameProcessingProgress. "
@@ -1489,44 +1557,113 @@ class MainWindowController(QObject):
                 widget.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setup_data_table_hover()
 
-    def confirm_stop_download(self):
-        if not getattr(self, "download_control", None):
+    # def confirm_stop_download(self):
+    #     if not getattr(self, "download_control", None):
+    #         return
+
+    #     dialog = QMessageBox(self.window)
+    #     dialog.setWindowTitle("Sustabdyti atsisiuntimą?")
+    #     dialog.setText("Ką norėtum daryti su atsisiųstais failais?")
+    #     dialog.setIcon(QMessageBox.Icon.Question)
+
+    #     continue_button = dialog.addButton(
+    #         "Tęsti atsisiuntimą",
+    #         QMessageBox.ButtonRole.RejectRole,
+    #     )
+    #     keep_button = dialog.addButton(
+    #         "Sustabdyti ir palikti failus",
+    #         QMessageBox.ButtonRole.AcceptRole,
+    #     )
+    #     delete_button = dialog.addButton(
+    #         "Sustabdyti ir ištrinti atsisiųstus failus",
+    #         QMessageBox.ButtonRole.DestructiveRole,
+    #     )
+
+    #     dialog.exec()
+    #     clicked = dialog.clickedButton()
+
+    #     if clicked == continue_button:
+    #         return
+
+    #     if clicked == keep_button:
+    #         self.download_control.request_cancel(delete_downloaded=False)
+    #         self.download_dialog.status_label.setText(
+    #             "Stabdomas atsisiuntimas…"
+    #         )
+
+    #     elif clicked == delete_button:
+    #         self.download_control.request_cancel(delete_downloaded=True)
+    #         self.download_dialog.status_label.setText(
+    #             "Stabdomas atsisiuntimas ir šalinami nauji failai…"
+    #         )
+
+    def confirm_stop_download(self, job):
+
+        if job.state != "running" or job.thread is None:
             return
 
-        dialog = QMessageBox(self.window)
-        dialog.setWindowTitle("Sustabdyti atsisiuntimą?")
-        dialog.setText("Ką norėtum daryti su atsisiųstais failais?")
+        dialog = QMessageBox(job.dialog)
+
+        dialog.setWindowTitle(
+            "Sustabdyti atsisiuntimą?"
+        )
+
+        dialog.setText(
+            f"Teritorija: {job.name}\n"
+            f"Data: {job.date}\n\n"
+            "Ką norėtum daryti su atsisiųstais failais?"
+        )
+
         dialog.setIcon(QMessageBox.Icon.Question)
 
         continue_button = dialog.addButton(
             "Tęsti atsisiuntimą",
-            QMessageBox.ButtonRole.RejectRole,
+            QMessageBox.ButtonRole.RejectRole
         )
+
         keep_button = dialog.addButton(
             "Sustabdyti ir palikti failus",
-            QMessageBox.ButtonRole.AcceptRole,
+            QMessageBox.ButtonRole.AcceptRole
         )
+
         delete_button = dialog.addButton(
             "Sustabdyti ir ištrinti atsisiųstus failus",
-            QMessageBox.ButtonRole.DestructiveRole,
+            QMessageBox.ButtonRole.DestructiveRole
         )
 
         dialog.exec()
+
         clicked = dialog.clickedButton()
+
+        if job.state != "running" or job.thread is None:
+            return
 
         if clicked == continue_button:
             return
 
         if clicked == keep_button:
-            self.download_control.request_cancel(delete_downloaded=False)
-            self.download_dialog.status_label.setText(
+
+            job.control.request_cancel(
+                delete_downloaded=False
+            )
+
+            job.dialog.stop_button.setEnabled(False)
+
+            job.dialog.status_label.setText(
                 "Stabdomas atsisiuntimas…"
             )
 
         elif clicked == delete_button:
-            self.download_control.request_cancel(delete_downloaded=True)
-            self.download_dialog.status_label.setText(
-                "Stabdomas atsisiuntimas ir šalinami nauji failai…"
+
+            job.control.request_cancel(
+                delete_downloaded=True
+            )
+
+            job.dialog.stop_button.setEnabled(False)
+
+            job.dialog.status_label.setText(
+                "Stabdomas atsisiuntimas ir "
+                "šalinami nauji failai…"
             )
 
     def find(self, cls, name):
@@ -1578,7 +1715,6 @@ class MainWindowController(QObject):
         if self.spin_max_cloud:
             self.spin_max_cloud.setRange(0, 100)
             self.spin_max_cloud.setValue(int(getattr(config, "MAX_CLOUD_OVER_LT", 20)))
-        # Išsaugoti GUI nustatymai perrašo tik atitinkamus pradinius laukus.
         s = self._settings
         try:
             if s.get("start_date"):
@@ -1628,6 +1764,9 @@ class MainWindowController(QObject):
         self.save_settings()
         self.search_stop_requested = False
         self.results = []
+        self.search_territory_name = (
+            self.territory_name or "Lietuva"
+        )
         self.last_search = None
         self.btn_search.setEnabled(False)
         self.btn_stop_search.setEnabled(True)
@@ -1708,7 +1847,6 @@ class MainWindowController(QObject):
         min_cov = self.spin_min_coverage.value() if self.spin_min_coverage else 0
         max_cloud = self.spin_max_cloud.value() if self.spin_max_cloud else 100
         raw_results = list(result.get("results", []) or [])
-        # Papildomas filtravimas GUI pusėje, jei senasis search_service ignoruoja GUI filtrus.
         self.results = [r for r in raw_results
                         if float(r.get("coverage", 0) or 0) >= min_cov
                         and float(r.get("cloud", 0) or 0) <= max_cloud]
@@ -1915,181 +2053,450 @@ class MainWindowController(QObject):
                 return
 
 
-        self.download_dialog = DownloadProgressDialog(self.window)
-        self.download_dialog.finished.connect(
-            self.on_download_dialog_closed
+        from dataset_paths import geometry_id
+
+        settings = self.current_settings()
+
+        root = str(
+            Path(settings["data_directory"]).resolve()
         )
 
-        self.set_download_state("running")
-        self.download_dialog.stop_requested.connect(
-            self.confirm_stop_download
+        settings["data_directory"] = root
+
+        geometry = copy.deepcopy(
+            self.last_search["geometry"]
         )
-        self.download_dialog.show()
-        self.save_settings()
-        self.btn_download.setEnabled(False)
-        self.set_status(f"Ruošiamas {date_text} atsisiuntimas…")
-        self.download_thread = QThread(self.window)
-        # self.download_worker = DownloadWorker(self.last_search["products"], selected, self.last_search["geometry"], self.current_settings())
-        # self.download_worker.moveToThread(self.download_thread)
-        # self.download_thread.started.connect(self.download_worker.run)
-        # self.download_worker.succeeded.connect(self.on_download_success)
-        # self.download_worker.failed.connect(self.on_worker_error)
-        # self.download_worker.finished.connect(self.download_thread.quit)
-        # self.download_thread.finished.connect(self.download_worker.deleteLater)
-        # self.download_thread.finished.connect(self.on_download_finished)
-        # self.download_thread.start()
-        self.download_control = DownloadControl()
-        self.download_worker = DownloadWorker(
-            self.last_search["products"],
-            selected,
-            self.last_search["geometry"],
-            self.current_settings(),
+
+        key = (
+            os.path.normcase(root),
+            geometry_id(geometry),
+            date_text
+        )
+
+        if (
+            self.processing_thread is not None
+            and self.processing_dataset_path
+        ):
+
+            if self.dataset_key(
+                self.processing_dataset_path
+            ) == key:
+
+                QMessageBox.warning(
+                    self.window,
+                    "Atsisiuntimas",
+                    "Šis duomenų rinkinys šiuo metu apdorojamas."
+                )
+
+                return
+
+        if key in self.download_jobs:
+            QMessageBox.information(
+                self.window,
+                "Atsisiuntimai",
+                "Šis duomenų rinkinys jau yra "
+                "atsisiuntimų sąraše."
+            )
+            return
+
+        active_count = sum(
+            job.thread is not None
+            for job in self.download_jobs.values()
+        )
+
+        if active_count >= 3:
+            QMessageBox.information(
+                self.window,
+                "Atsisiuntimai",
+                "Vienu metu leidžiami 3 atsisiuntimai."
+            )
+            return
+
+        territory_name = getattr(
+            self,
+            "search_territory_name",
+            self.territory_name
+        ) or "Lietuva"
+
+        control = DownloadControl()
+
+        worker = DownloadWorker(
+            copy.deepcopy(self.last_search["products"]),
+            copy.deepcopy(selected),
+            geometry,
+            settings,
             username,
             password,
-            self.download_control,
-            self.territory_name or "Teritorija",
+            control,
+            territory_name
+        )
+
+        job = DownloadJob(
+            self,
+            key,
+            territory_name,
+            date_text,
+            worker,
+            control
         )
 
         password = None
 
-        self.download_worker.moveToThread(self.download_thread)
-        self.download_thread.started.connect(self.download_worker.run)
-        self.download_worker.progress.connect(
-            self.download_dialog.add_event
-        )
-        self.download_worker.succeeded.connect(self.on_download_success)
-        self.download_worker.failed.connect(self.on_download_error)
-        self.download_worker.finished.connect(self.download_thread.quit)
-        self.download_thread.finished.connect(self.download_worker.deleteLater)
-        self.download_thread.finished.connect(self.on_download_finished)
-        self.download_thread.start()
+        self.download_jobs[key] = job
 
-    @Slot(str)
-    def on_download_error(self, message):
-        dialog = self.download_dialog
+        self.save_settings()
 
-        if dialog is not None:
-            dialog.log.appendPlainText(
-                f"[KLAIDA] {message}"
-            )
+        self.download_jobs_changed()
 
-            dialog.status_label.setText(
-                "Atsisiuntimas nepavyko."
-            )
+        job.dialog.show()
 
-            dialog.finish()
+        job.thread.start()
 
-        self.set_status("Atsisiuntimas nepavyko.")
-        self.set_download_state("error")
-        self.refresh_data()
+    # @Slot(str)
+    # def on_download_error(self, message):
+    #     dialog = self.download_dialog
 
-        if dialog is not None and dialog.isVisible():
-            self.download_blink_timer.stop()
+    #     if dialog is not None:
+    #         dialog.log.appendPlainText(
+    #             f"[KLAIDA] {message}"
+    #         )
 
-    @Slot(object)
-    def on_download_success(self, summary):
-        failed = summary.get("failed", [])
-        skipped = summary.get("skipped", [])
-        successful = summary.get("successful", [])
-        cancelled = summary.get("cancelled", False)
+    #         dialog.status_label.setText(
+    #             "Atsisiuntimas nepavyko."
+    #         )
 
-        dialog = self.download_dialog
+    #         dialog.finish()
 
-        if cancelled:
-            state = "cancelled"
-            heading = "Atsisiuntimas sustabdytas."
-        elif failed or not summary.get("complete"):
-            state = "error"
-            heading = "Atsisiuntimas baigtas su klaidomis."
-        else:
-            state = "success"
-            heading = "Atsisiuntimas sėkmingai baigtas."
+    #     self.set_status("Atsisiuntimas nepavyko.")
+    #     self.set_download_state("error")
+    #     self.refresh_data()
 
-        message = (
-            f"{heading}\n\n"
-            f"Naujai atsisiųsta: {len(successful)}\n"
-            f"Jau buvo: {len(skipped)}\n"
-            f"Nepavyko: {len(failed)}\n"
-            f"Ištrinta: {len(summary.get('deleted', []))}\n\n"
-            f"Katalogas: {summary.get('directory', '—')}"
-        )
+    #     if dialog is not None and dialog.isVisible():
+    #         self.download_blink_timer.stop()
 
-        visible = dialog.isVisible() and not dialog.isMinimized()
+    # @Slot(object)
+    # def on_download_success(self, summary):
+    #     failed = summary.get("failed", [])
+    #     skipped = summary.get("skipped", [])
+    #     successful = summary.get("successful", [])
+    #     cancelled = summary.get("cancelled", False)
 
-        dialog.add_event(
-            message,
-            {
-                "event": "cancelled" if cancelled else "complete",
-                "summary": summary
-            }
-        )
+    #     dialog = self.download_dialog
 
-        dialog.finish()
-        dialog.status_label.setText(heading)
+    #     if cancelled:
+    #         state = "cancelled"
+    #         heading = "Atsisiuntimas sustabdytas."
+    #     elif failed or not summary.get("complete"):
+    #         state = "error"
+    #         heading = "Atsisiuntimas baigtas su klaidomis."
+    #     else:
+    #         state = "success"
+    #         heading = "Atsisiuntimas sėkmingai baigtas."
 
-        self.set_status(heading)
-        self.refresh_data()
-        self.set_download_state(state)
+    #     message = (
+    #         f"{heading}\n\n"
+    #         f"Naujai atsisiųsta: {len(successful)}\n"
+    #         f"Jau buvo: {len(skipped)}\n"
+    #         f"Nepavyko: {len(failed)}\n"
+    #         f"Ištrinta: {len(summary.get('deleted', []))}\n\n"
+    #         f"Katalogas: {summary.get('directory', '—')}"
+    #     )
 
-        if visible:
-            self.download_blink_timer.stop()
+    #     visible = dialog.isVisible() and not dialog.isMinimized()
 
-            if state == "success":
-                dialog.accept()
+    #     dialog.add_event(
+    #         message,
+    #         {
+    #             "event": "cancelled" if cancelled else "complete",
+    #             "summary": summary
+    #         }
+    #     )
 
-                QMessageBox.information(
-                    self.window,
-                    "Atsisiuntimo rezultatas",
-                    message
-                )
+    #     dialog.finish()
+    #     dialog.status_label.setText(heading)
+
+    #     self.set_status(heading)
+    #     self.refresh_data()
+    #     self.set_download_state(state)
+
+    #     if visible:
+    #         self.download_blink_timer.stop()
+
+    #         if state == "success":
+    #             dialog.accept()
+
+    #             QMessageBox.information(
+    #                 self.window,
+    #                 "Atsisiuntimo rezultatas",
+    #                 message
+    #             )
 
 
-    def show_download_progress(self):
-        dialog = getattr(self, "download_dialog", None)
+    # def show_download_progress(self):
+    #     dialog = getattr(self, "download_dialog", None)
 
-        if dialog is None:
-            QMessageBox.information(
-                self.window,
-                "Atsisiuntimai",
-                "Šiuo metu atsisiuntimų nėra."
-            )
-            return
+    #     if dialog is None:
+    #         QMessageBox.information(
+    #             self.window,
+    #             "Atsisiuntimai",
+    #             "Šiuo metu atsisiuntimų nėra."
+    #         )
+    #         return
 
-        dialog.showNormal()
-        dialog.raise_()
-        dialog.activateWindow()
+    #     dialog.showNormal()
+    #     dialog.raise_()
+    #     dialog.activateWindow()
 
-        self.download_blink_timer.stop()
+    #     self.download_blink_timer.stop()
 
-    def on_download_dialog_closed(self, result):
-        if self.download_state == "running":
-            return
+    # def on_download_dialog_closed(self, result):
+    #     if self.download_state == "running":
+    #         return
 
-        dialog = getattr(self, "download_dialog", None)
+    #     dialog = getattr(self, "download_dialog", None)
 
-        self.download_dialog = None
-        self.set_download_state("idle")
+    #     self.download_dialog = None
+    #     self.set_download_state("idle")
 
-        if dialog is not None:
-            dialog.deleteLater()
+    #     if dialog is not None:
+    #         dialog.deleteLater()
 
-        if self.download_thread is None:
-            self.btn_download.setEnabled(True)
+    #     if self.download_thread is None:
+    #         self.btn_download.setEnabled(True)
     
 
-    @Slot()
-    def on_download_finished(self):
-        if self.download_thread:
-            self.download_thread.deleteLater()
+    # @Slot()
+    # def on_download_finished(self):
+    #     if self.download_thread:
+    #         self.download_thread.deleteLater()
 
-        self.download_thread = None
-        self.download_worker = None
-        self.download_control = None
+    #     self.download_thread = None
+    #     self.download_worker = None
+    #     self.download_control = None
 
-        if self.btn_download:
-            self.btn_download.setEnabled(
-                self.download_state == "idle"
+    #     if self.btn_download:
+    #         self.btn_download.setEnabled(
+    #             self.download_state == "idle"
+    #         )
+
+    def download_jobs_changed(self):
+
+        jobs = list(self.download_jobs.values())
+
+        active_count = sum(
+            job.thread is not None
+            for job in jobs
+        )
+
+        states = {job.state for job in jobs}
+
+        if "error" in states:
+            state = "error"
+
+        elif "cancelled" in states:
+            state = "cancelled"
+
+        elif "success" in states:
+            state = "success"
+
+        elif jobs:
+            state = "running"
+
+        else:
+            state = "idle"
+
+        if state != self.download_state:
+            self.set_download_state(state)
+
+        self.btn_nav_downloads.setText(
+            f"Atsisiuntimai ({len(jobs)})"
+        )
+
+        self.btn_nav_downloads.setVisible(
+            bool(jobs)
+        )
+
+        self.btn_download.setEnabled(
+            active_count < 3
+        )
+
+        self.refresh_download_list()
+
+    def show_download_progress(self):
+
+        if not self.download_jobs:
+            return
+
+        if self.download_list is None:
+
+            self.download_list = QDialog(
+                self.window
             )
+
+            self.download_list.setWindowTitle(
+                "Atsisiuntimai"
+            )
+
+            self.download_list.resize(700, 350)
+
+            layout = QVBoxLayout(
+                self.download_list
+            )
+
+            self.download_table = QTableWidget(
+                0, 4
+            )
+
+            self.download_table.setHorizontalHeaderLabels([
+                "Teritorija",
+                "Data",
+                "Progresas",
+                "Būsena"
+            ])
+
+            self.download_table.horizontalHeader().setSectionResizeMode(
+                QHeaderView.ResizeMode.Stretch
+            )
+
+            self.download_table.setEditTriggers(
+                QAbstractItemView.EditTrigger.NoEditTriggers
+            )
+
+            self.download_table.setSelectionBehavior(
+                QAbstractItemView.SelectionBehavior.SelectRows
+            )
+
+            self.download_table.setSelectionMode(
+                QAbstractItemView.SelectionMode.SingleSelection
+            )
+
+            self.download_table.cellDoubleClicked.connect(
+                self.open_download_row
+            )
+
+            layout.addWidget(self.download_table)
+
+            open_button = QPushButton(
+                "Atidaryti pasirinktą atsisiuntimą"
+            )
+
+            open_button.clicked.connect(
+                lambda: self.open_download_row(
+                    self.download_table.currentRow(),
+                    0
+                )
+            )
+
+            layout.addWidget(open_button)
+
+            hide_button = QPushButton("Paslėpti")
+
+            hide_button.clicked.connect(
+                self.download_list.hide
+            )
+
+            layout.addWidget(hide_button)
+
+        self.refresh_download_list()
+
+        self.download_list.showNormal()
+        self.download_list.raise_()
+        self.download_list.activateWindow()
+
+    def refresh_download_list(self, *_):
+
+        if self.download_list is None:
+            return
+
+        table = self.download_table
+
+        jobs = list(
+            self.download_jobs.values()
+        )
+
+        self.download_rows = jobs
+
+        table.setRowCount(len(jobs))
+
+        labels = {
+            "running": "Siunčiama",
+            "success": "Atsisiųsta",
+            "error": "Klaida",
+            "cancelled": "Sustabdyta"
+        }
+
+        for row, job in enumerate(jobs):
+
+            values = [
+                job.name,
+                job.date,
+                f"{job.dialog.progress.value()}%",
+                labels[job.state]
+            ]
+
+            for column, value in enumerate(values):
+
+                item = table.item(row, column)
+
+                if item is None:
+
+                    table.setItem(
+                        row,
+                        column,
+                        QTableWidgetItem(value)
+                    )
+
+                elif item.text() != value:
+
+                    item.setText(value)
+
+        if not jobs:
+            self.download_list.hide()
+
+    def open_download_row(self, row, column):
+
+        if 0 <= row < len(self.download_rows):
+
+            job = self.download_rows[row]
+
+            dialog = job.dialog
+
+            dialog.showNormal()
+            dialog.raise_()
+            dialog.activateWindow()
+
+    def dataset_key(self, dataset_path):
+
+        try:
+
+            path = Path(dataset_path).resolve()
+
+            metadata = json.loads(
+                (path / "metadata.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+
+            return (
+                os.path.normcase(str(path.parents[2])),
+                metadata["geometry_hash"],
+                metadata["date"]
+            )
+
+        except (OSError, ValueError, KeyError, IndexError):
+
+            return None
+
+
+    def dataset_is_downloading(self, dataset_path):
+
+        key = self.dataset_key(dataset_path)
+
+        return any(
+            job.thread is not None
+            and job.key == key
+            for job in self.download_jobs.values()
+        )
 
     def show_data_page(self):
         self.pages.setCurrentIndex(1)
@@ -2238,12 +2645,10 @@ class MainWindowController(QObject):
             return
         table = self.data_table
 
-        # Išsaugome dabartinę rūšiavimo tvarką
         header = table.horizontalHeader()
         sort_column = header.sortIndicatorSection()
         sort_order = header.sortIndicatorOrder()
 
-        # Kol pildome lentelę, rūšiavimą išjungiame
         table.setSortingEnabled(False)
         table.setUpdatesEnabled(False)
         try:
@@ -2339,10 +2744,8 @@ class MainWindowController(QObject):
             QHeaderView.ResizeMode.Stretch
         )
 
-        # Įjungiame rūšiavimą paspaudus antraštę
         table.setSortingEnabled(True)
 
-        # Atkuriame ankstesnį rūšiavimą
         if 0 <= sort_column < table.columnCount():
             table.sortItems(sort_column, sort_order)
         else:
@@ -2412,9 +2815,14 @@ class MainWindowController(QObject):
                 or config.DOWNLOAD_BASE_DIR
             )
 
-            existing_name = find_territory_name(
-                data_root, geometry_hash
-            )
+            with territory_registry_lock:
+
+                existing_name = (
+                    find_territory_name(
+                        data_root, geometry_hash
+                    )
+                    if data_root else None
+                )
 
             info = get_aoi_info(path)
 
@@ -2451,11 +2859,15 @@ class MainWindowController(QObject):
                 return
 
             try:
-                save_territory_name(
-                    data_root,
-                    geometry_hash,
-                    territory_name
-                )
+                if data_root:
+
+                    with territory_registry_lock:
+
+                        save_territory_name(
+                            data_root,
+                            geometry_hash,
+                            territory_name
+                        )
 
             except Exception as error:
                 QMessageBox.warning(
@@ -2518,8 +2930,6 @@ class MainWindowController(QObject):
             self.show_settings_page(highlight="directory")
 
     # def process_selected(self):
-    #     # Processing serviso parašas priklauso nuo konkrečios projekto versijos.
-    #     # Čia neapsimetame, kad procesas atliktas, jei nėra žinomo saugaus API.
     #     selected = self.data_table.selectionModel().selectedRows() if self.data_table else []
     #     if len(selected) != 1:
     #         QMessageBox.information(self.window, "Apdorojimas", "Pasirink vieną atsisiųstą datą lentelėje.")
@@ -2700,7 +3110,6 @@ class MainWindowController(QObject):
 
     
     def process_selected(self):
-        # Neleidžiame paleisti dviejų apdorojimų vienu metu
         if (
             self.processing_thread is not None
             and self.processing_thread.isRunning()
@@ -2730,6 +3139,16 @@ class MainWindowController(QObject):
         ).text()
 
         dataset_path = os.path.abspath(dataset_path)
+
+        if self.dataset_is_downloading(dataset_path):
+
+            QMessageBox.warning(
+                self.window,
+                "Apdorojimas",
+                "Šis duomenų rinkinys dar siunčiamas."
+            )
+
+            return
 
         metadata_path = os.path.join(
             dataset_path,
@@ -2785,8 +3204,6 @@ class MainWindowController(QObject):
 
         data_dir = os.path.normpath(data_dir)
 
-        # Naudojame tik šiam rinkiniui išsaugotą AOI,
-        # o ne tuo metu GUI nustatymuose pasirinktą teritoriją.
         territory_file = aoi_path
 
         if territory_file and not os.path.isfile(territory_file):
@@ -2797,10 +3214,8 @@ class MainWindowController(QObject):
             )
             return
 
-        # Konfigūraciją atnaujiname prieš paleisdami giją
         apply_backend_settings(settings)
 
-        # Paruošiame skydelį
         self.processing_frame.show()
         self.processing_bar.setValue(0)
         self.processing_percent.setText("0%")
@@ -2823,7 +3238,8 @@ class MainWindowController(QObject):
 
         self.btn_process.setEnabled(False)
 
-        # Sukuriame atskirą giją
+        self.processing_dataset_path = dataset_path
+
         self.processing_thread = QThread(self.window)
 
         self.processing_worker = ProcessingWorker(
@@ -2839,12 +3255,10 @@ class MainWindowController(QObject):
             self.processing_thread
         )
 
-        # Darbinė gija
         self.processing_thread.started.connect(
             self.processing_worker.run
         )
 
-        # Progreso signalai
         self.processing_worker.progress.connect(
             self.on_processing_progress
         )
@@ -2858,7 +3272,6 @@ class MainWindowController(QObject):
             self.on_processing_error
         )
 
-        # Gijos užbaigimas
         self.processing_worker.finished.connect(
             self.processing_thread.quit
         )

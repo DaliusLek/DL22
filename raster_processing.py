@@ -99,7 +99,6 @@ def resolve_processing_selection(
 
 
 def find_files(date_dir, pattern):
-    # Neįtraukiame jau apdorotų / laikinųjų failų.
     return sorted(
         path for path in glob.glob(
             os.path.join(date_dir, "**", pattern), recursive=True
@@ -255,8 +254,6 @@ def prepare_reflectance_raster(
     if os.path.exists(temp_file):
         os.remove(temp_file)
 
-    # Reprojektuojame, išlaikydami DN reikšmes.
-    # Sentinel-2 DN=0 yra NoData.
     warped = gdal.Warp(
         temp_file,
         source,
@@ -284,7 +281,6 @@ def prepare_reflectance_raster(
 
     band = dataset.GetRasterBand(1)
 
-    # Skaitome blokais, kad neužimtume visos RAM.
     block_size = 512
 
     for y in range(0, dataset.RasterYSize, block_size):
@@ -401,8 +397,6 @@ def process_raster(date, name, pattern, target_crs=None, signature=None):
                     f"{name}_{file_id}.tif"
                 )
 
-                # Kol kas perskaičiuojame kiekvieną kartą,
-                # kad nenaudotume pasenusio laikino failo.
                 prepare_reflectance_raster(
                     input_file,
                     name,
@@ -464,7 +458,6 @@ def process_raster(date, name, pattern, target_crs=None, signature=None):
 
     vrt_path = os.path.join(vrt_dir, f"{name}_mosaic.vrt")
     try:
-        # VRT atkuriame kiekvieną kartą, nes pradinių produktų rinkinys gali keistis.
         if os.path.exists(vrt_path):
             os.remove(vrt_path)
         processing.run("gdal:buildvirtualraster", {
@@ -515,7 +508,6 @@ def process_raster(date, name, pattern, target_crs=None, signature=None):
         if not is_valid_raster(temp_clipped):
             raise RuntimeError("Apkarpymo rezultatas netinkamas arba tuščias.")
 
-        # Pašaliname seną žymą PRIEŠ pakeisdami rezultatą.
         if os.path.exists(signature_path):
             os.remove(signature_path)
         if os.path.exists(product_signature_path):
@@ -538,37 +530,6 @@ def process_raster(date, name, pattern, target_crs=None, signature=None):
         return False
 
 
-# def process_all_rasters(date):
-#     print(f"\n{'=' * 45}\nSENTINEL-2 RASTERIŲ APDOROJIMAS\nData: {date}")
-#     try:
-#         target_crs = get_target_crs()
-#         signature = aoi_signature(target_crs)
-#     except Exception as error:
-#         print(f"AOI klaida: {error}")
-#         return False
-
-#     print(f"AOI: {config.AOI_FILE}")
-#     print(f"Tikslinis CRS: {target_crs}")
-#     success_count = 0
-#     failed_count = 0
-
-#     for index, (name, pattern) in enumerate(RASTERS, start=1):
-#         print(f"\n[{index}/{len(RASTERS)}] {name}")
-#         try:
-#             success = process_raster(
-#                 date, name, pattern, target_crs=target_crs, signature=signature
-#             )
-#         except Exception as error:
-#             print(f"{name}: netikėta klaida: {error}")
-#             success = False
-#         if success:
-#             success_count += 1
-#         else:
-#             failed_count += 1
-
-#     print(f"\nAPDOROJIMAS BAIGTAS | Sėkmingai: {success_count} | "
-#           f"Nepavyko: {failed_count} | Iš viso: {len(RASTERS)}")
-#     return failed_count == 0
 
 
 

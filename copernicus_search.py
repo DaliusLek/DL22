@@ -4,7 +4,7 @@ import config
 
 STAC_URL = 'https://stac.dataspace.copernicus.eu/v1/collections/sentinel-2-l2a/items'
 MAX_RETRIES = 5
-REQUEST_TIMEOUT = (15, 90)
+REQUEST_TIMEOUT = (15, 45)
 RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
 
 class CopernicusSearchError(Exception):

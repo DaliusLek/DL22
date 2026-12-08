@@ -233,7 +233,6 @@ def save_dataset_aoi(dataset_dir, geometry):
         ]
     }
 
-    # Neleidžiame netyčia pakeisti jau išsaugoto AOI.
     if aoi_path.exists():
         with aoi_path.open("r", encoding="utf-8") as file:
             existing = json.load(file)

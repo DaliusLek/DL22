@@ -38,7 +38,6 @@ def run_search(progress=None, territory_file=None, cancel_event=None):
         search_products(bbox, progress_callback=notify,
                         cancel_event=cancel_event, collected_products=products)
     except SearchCancelled:
-        # Dar nepatikrintų datų nerodome kaip tinkamų atsisiųsti.
         return outcome(True)
 
     notify('products_found', count=len(products))

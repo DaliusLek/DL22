@@ -41,7 +41,6 @@ class ProcessingOptionsWidget(QWidget):
         )
         layout.addWidget(title)
 
-        # Indeksai
         indices_group = QGroupBox("Spektriniai indeksai")
         indices_layout = QHBoxLayout(indices_group)
 
@@ -57,7 +56,6 @@ class ProcessingOptionsWidget(QWidget):
 
         layout.addWidget(indices_group)
 
-        # Juostos
         bands_group = QGroupBox("Rastrai ir juostos")
         bands_layout = QGridLayout(bands_group)
 
@@ -76,7 +74,6 @@ class ProcessingOptionsWidget(QWidget):
 
         layout.addWidget(bands_group)
 
-        # Valdymo mygtukai
         buttons = QHBoxLayout()
 
         select_all = QPushButton("Pažymėti viską")

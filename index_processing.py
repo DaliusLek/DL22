@@ -221,8 +221,6 @@ def generate_indices(date_dir, selected_indices=None):
                 date_dir, index_name
             )
 
-            # Jei įvestis ir algoritmas nepasikeitė,
-            # galime naudoti jau sukurtą rezultatą.
             if (
                 output_path.is_file()
                 and output_path.stat().st_size > 0
@@ -328,7 +326,6 @@ def generate_indices(date_dir, selected_indices=None):
             finally:
                 output = None
 
-            # Pirmiausia galutinis TIFF, tada jo parašas.
             os.replace(temp_path, output_path)
 
             signature_temp = Path(

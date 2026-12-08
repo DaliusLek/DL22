@@ -43,7 +43,7 @@ def load_aoi(file_path=None):
             "Faile nenurodyta koordinačių sistema (CRS)."
         )
 
-    # Viska suvienodiname i WGS84
+    # Viska i WGS84
     data = data.to_crs("EPSG:4326")
 
     
@@ -79,8 +79,7 @@ def load_aoi(file_path=None):
             "Faile nerasta tinkamu teritorijos poligonu."
         )
 
-    # Sujungiame visus sklypus i bendra paieskos teritorija
-    geometry = unary_union(geometries)
+    geometry = unary_union(geometries) #sujungia i viena
 
     if geometry.is_empty or not geometry.is_valid:
         raise ValueError(

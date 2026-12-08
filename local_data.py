@@ -88,130 +88,7 @@ def count_processed_rasters(date_dir):
     return count
 
 
-# def get_downloaded_dates():
 
-#     dates = []
-
-#     if not os.path.exists(
-#         config.DOWNLOAD_BASE_DIR
-#     ):
-#         return dates
-
-#     for folder_name in os.listdir(
-#         config.DOWNLOAD_BASE_DIR
-#     ):
-
-#         folder_path = os.path.join(
-#             config.DOWNLOAD_BASE_DIR,
-#             folder_name
-#         )
-
-#         if not os.path.isdir(
-#             folder_path
-#         ):
-#             continue
-
-#         metadata_path = os.path.join(
-#             folder_path,
-#             "metadata.json"
-#         )
-
-#         if not os.path.exists(
-#             metadata_path
-#         ):
-#             continue
-
-#         try:
-
-#             with open(
-#                 metadata_path,
-#                 "r",
-#                 encoding="utf-8"
-#             ) as file:
-
-#                 metadata = json.load(
-#                     file
-#                 )
-
-#         except Exception as error:
-
-#             print(
-#                 f"Nepavyko nuskaityti "
-#                 f"{metadata_path}: {error}"
-#             )
-
-#             continue
-
-#         zip_count = count_zip_files(
-#             folder_path
-#         )
-
-#         safe_count = count_safe_folders(
-#             folder_path
-#         )
-
-#         processed_count = count_processed_rasters(
-#             folder_path
-#         )
-
-#         selected_products = metadata.get(
-#             "selected_products",
-#             0
-#         )
-
-#         validation_complete = metadata.get("validated", False)
-#         cleanup_complete = metadata.get("cleanup_complete", False)
-
-#         download_complete = (
-#             (selected_products > 0 and zip_count >= selected_products)
-#             or (cleanup_complete and validation_complete)
-#         )
-
-#         extract_complete = (
-#             selected_products > 0
-#             and safe_count >= selected_products
-#         )
-
-#         process_complete = (
-#             processed_count
-#             == len(EXPECTED_RASTERS)
-#             and validation_complete
-#         )
-
-#         # validation_complete = metadata.get(
-#         #     "validated",
-#         #     False
-#         # )
-
-#         metadata["zip_count"] = zip_count
-#         metadata["safe_count"] = safe_count
-#         metadata["processed_count"] = processed_count
-
-#         metadata["download_complete"] = (
-#             download_complete
-#         )
-
-#         metadata["extract_complete"] = (
-#             extract_complete
-#         )
-
-#         metadata["process_complete"] = (
-#             process_complete
-#         )
-
-#         metadata["validation_complete"] = (
-#             validation_complete
-#         )
-
-#         dates.append(
-#             metadata
-#         )
-
-#     dates.sort(
-#         key=lambda item: item["date"]
-#     )
-
-#     return dates
 
 
 def get_downloaded_dates():
@@ -226,7 +103,6 @@ def get_downloaded_dates():
     if not root.is_dir():
         return dates
 
-    # Nauji rinkiniai: datasets / teritorija / data
     dataset_root = root / "datasets"
     folders = []
 
@@ -239,7 +115,6 @@ def get_downloaded_dates():
                 if date_dir.is_dir() and not date_dir.is_symlink():
                     folders.append(date_dir)
 
-    # Seni rinkiniai: pagrindinis katalogas / data
     for folder in root.iterdir():
         if (
             folder.is_dir()

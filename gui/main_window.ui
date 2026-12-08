@@ -1380,7 +1380,7 @@ QPushButton#btnProcessingLogs { background: #F1F5F9; color: #334155; border: 1px
               <string notr="true">color: #5B6573;</string>
              </property>
              <property name="text">
-              <string>Galima pasirinkti sklypo, savivaldybės ar kitos teritorijos ribų vektorinį failą. Failo parinkimas čia sukuria sąsajos lauką; Python kode reikės prijungti failo įkėlimą ir paieškos apribojimą pagal geometriją.</string>
+              <!-- <string>Galima pasirinkti sklypo, savivaldybės ar kitos teritorijos ribų vektorinį failą. Failo parinkimas.</string> -->
              </property>
             </widget>
            </item>
