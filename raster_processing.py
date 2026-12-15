@@ -324,7 +324,187 @@ def prepare_reflectance_raster(
     return output_file
 
 
+def _raster_output_is_current(clipped_path, signature, product_signature, expected_algorithm):
+    """Check whether an existing result matches all required signatures."""
+    return (
+        is_valid_raster(clipped_path)
+        and _read_signature(clipped_path + ".aoi.sha256") == signature
+        and _read_signature(clipped_path + ".products.sha256") == product_signature
+        and _read_signature(clipped_path + ".algorithm") == expected_algorithm
+    )
+
+
+def _prepare_spectral_input(input_file, name, output_dir, target_crs, product_signature):
+    """Prepare a reflectance raster for the mosaic."""
+    file_id = hashlib.sha256(
+        (
+            os.path.abspath(input_file)
+            + target_crs
+            + product_signature
+        ).encode("utf-8")
+    ).hexdigest()[:20]
+
+    reflectance_dir = os.path.join(
+        output_dir, "reflectance_temp"
+    )
+
+    os.makedirs(reflectance_dir, exist_ok=True)
+
+    reflectance_path = os.path.join(
+        reflectance_dir,
+        f"{name}_{file_id}.tif"
+    )
+
+    prepare_reflectance_raster(
+        input_file,
+        name,
+        reflectance_path,
+        target_crs
+    )
+    return reflectance_path
+
+
+def _reproject_input(input_file, name, temp_dir, source_crs, target_crs):
+    """Reuse a suitable reprojected raster or create one."""
+    file_id = hashlib.sha256(
+        os.path.abspath(input_file).encode("utf-8")
+    ).hexdigest()[:16]
+    target_tag = target_crs.replace(":", "_")
+    output_file = os.path.join(
+        temp_dir, f"{name}_{file_id}_{target_tag}.tif"
+    )
+    temp_file = output_file + ".tmp.tif"
+
+    if is_valid_raster(output_file):
+        return output_file
+
+    if os.path.exists(temp_file):
+        os.remove(temp_file)
+
+    processing.run("gdal:warpreproject", {
+        "INPUT": input_file,
+        "SOURCE_CRS": source_crs,
+        "TARGET_CRS": target_crs,
+        "RESAMPLING": 0,
+        "NODATA": None,
+        "TARGET_RESOLUTION": None,
+        "OPTIONS": "",
+        "DATA_TYPE": 0,
+        "TARGET_EXTENT": None,
+        "TARGET_EXTENT_CRS": None,
+        "MULTITHREADING": False,
+        "EXTRA": "-wo NUM_THREADS=1",
+        "OUTPUT": temp_file,
+    })
+
+    if not is_valid_raster(temp_file):
+        raise RuntimeError(f"Reprojekcijos rezultatas netinkamas: {temp_file}")
+    os.replace(temp_file, output_file)
+    return output_file
+
+
+def _prepare_mosaic_inputs(files, name, output_dir, temp_dir, target_crs, product_signature):
+    """Validate and prepare each source raster in the original order."""
+    merge_files = []
+    spectral_band = name.startswith("B")
+    for index, input_file in enumerate(files, start=1):
+        if not is_valid_raster(input_file):
+            raise RuntimeError(f"Netinkamas pradinis rastras: {input_file}")
+        source_crs = get_raster_crs(input_file)
+        print(f"[{index}/{len(files)}] {os.path.basename(input_file)} ({source_crs})")
+        if spectral_band:
+            merge_files.append(_prepare_spectral_input(
+                input_file, name, output_dir, target_crs, product_signature
+            ))
+        elif source_crs == target_crs:
+            merge_files.append(input_file)
+        else:
+            merge_files.append(_reproject_input(
+                input_file, name, temp_dir, source_crs, target_crs
+            ))
+    return merge_files
+
+
+def _build_mosaic(vrt_path, merge_files, target_crs, spectral_band):
+    """Build the virtual mosaic using the existing GDAL parameters."""
+    if os.path.exists(vrt_path):
+        os.remove(vrt_path)
+    processing.run("gdal:buildvirtualraster", {
+        "INPUT": merge_files,
+        "RESOLUTION": 0,
+        "SEPARATE": False,
+        "PROJ_DIFFERENCE": False,
+        "ADD_ALPHA": False,
+        "ASSIGN_CRS": target_crs,
+        "RESAMPLING": 0,
+        # "SRC_NODATA": None, # if name == "TCI_10m" else "0",
+        "SRC_NODATA": "-9999" if spectral_band else None,
+        "EXTRA": "",
+        "OUTPUT": vrt_path,
+    })
+
+
+def _clip_mosaic(vrt_path, clipped_path, name, target_crs, spectral_band):
+    """Clip the mosaic to the AOI and validate the temporary result."""
+    temp_clipped = clipped_path + ".tmp.tif"
+    if os.path.exists(temp_clipped):
+        os.remove(temp_clipped)
+
+    print(f"Apkarpoma pagal AOI: {config.AOI_FILE}")
+    processing.run("gdal:cliprasterbymasklayer", {
+        "INPUT": vrt_path,
+        "MASK": os.path.abspath(os.fspath(config.AOI_FILE)),
+        "SOURCE_CRS": target_crs,
+        "TARGET_CRS": target_crs,
+        # "NODATA": None if name == "TCI_10m" else 0,
+        # "ALPHA_BAND": name == "TCI_10m",
+        # "NODATA": -9999 if name not in ("TCI_10m", "SCL_20m") else None,
+        "NODATA": -9999 if spectral_band else (
+            None if name == "TCI_10m" else 0
+        ),
+        "ALPHA_BAND": name == "TCI_10m",
+        # "ALPHA_BAND": False,
+        "CROP_TO_CUTLINE": True,
+        "KEEP_RESOLUTION": True,
+        "SET_RESOLUTION": False,
+        "X_RESOLUTION": None,
+        "Y_RESOLUTION": None,
+        "MULTITHREADING": True,
+        "OPTIONS": "TILED=YES|COMPRESS=LZW|BIGTIFF=IF_SAFER",
+        # "DATA_TYPE": 0,
+        "DATA_TYPE": 6 if spectral_band else 0, #tvarkyti
+        "EXTRA": "-wo NUM_THREADS=ALL_CPUS",
+        "OUTPUT": temp_clipped,
+    })
+
+    if not is_valid_raster(temp_clipped):
+        raise RuntimeError("Apkarpymo rezultatas netinkamas arba tuščias.")
+    return temp_clipped
+
+
+def _save_raster_result(temp_clipped, clipped_path, signature, product_signature, expected_algorithm):
+    """Publish the validated raster and update its signatures."""
+    signature_path = clipped_path + ".aoi.sha256"
+    product_signature_path = clipped_path + ".products.sha256"
+    algorithm_signature_path = clipped_path + ".algorithm"
+    if os.path.exists(signature_path):
+        os.remove(signature_path)
+    if os.path.exists(product_signature_path):
+        os.remove(product_signature_path)
+    os.replace(temp_clipped, clipped_path)
+    _write_signature(signature_path, signature)
+    _write_signature(
+        algorithm_signature_path,
+        expected_algorithm
+    )
+    _write_signature(
+        product_signature_path,
+        product_signature
+    )
+
+
 def process_raster(date, name, pattern, target_crs=None, signature=None):
+    """Coordinate the existing raster processing stages."""
     print(f"\n{'=' * 45}\nAPDOROJAMA: {name}\n{'=' * 45}")
 
     target_crs = target_crs or get_target_crs()
@@ -337,27 +517,14 @@ def process_raster(date, name, pattern, target_crs=None, signature=None):
     os.makedirs(vrt_dir, exist_ok=True)
 
     clipped_path = os.path.join(output_dir, f"{name}_LT.tif")
-    signature_path = clipped_path + ".aoi.sha256"
     product_signature = get_product_signature(date)
-    product_signature_path = clipped_path + ".products.sha256"
-    algorithm_signature_path = (
-        clipped_path + ".algorithm"
-    )
-
     expected_algorithm = (
         RASTER_ALGORITHM_VERSION
         if name.startswith("B")
         else "standard-v1"
     )
 
-    if (
-        is_valid_raster(clipped_path)
-        and _read_signature(signature_path) == signature
-        and _read_signature(product_signature_path)
-            == product_signature
-        and _read_signature(algorithm_signature_path)
-            == expected_algorithm
-    ):
+    if _raster_output_is_current(clipped_path, signature, product_signature, expected_algorithm):
         print(f"{name}: rezultatas jau tinkamas. Praleidžiama.")
         return True
 
@@ -367,90 +534,14 @@ def process_raster(date, name, pattern, target_crs=None, signature=None):
         return False
 
     print(f"Rasta failų: {len(files)} | Tikslinis CRS: {target_crs}")
-    merge_files = []
     spectral_band = name.startswith("B")
-
-    for index, input_file in enumerate(files, start=1):
-        try:
-            if not is_valid_raster(input_file):
-                raise RuntimeError(f"Netinkamas pradinis rastras: {input_file}")
-            source_crs = get_raster_crs(input_file)
-            print(f"[{index}/{len(files)}] {os.path.basename(input_file)} ({source_crs})")
-
-            if spectral_band:
-                file_id = hashlib.sha256(
-                    (
-                        os.path.abspath(input_file)
-                        + target_crs
-                        + product_signature
-                    ).encode("utf-8")
-                ).hexdigest()[:20]
-
-                reflectance_dir = os.path.join(
-                    output_dir, "reflectance_temp"
-                )
-
-                os.makedirs(reflectance_dir, exist_ok=True)
-
-                reflectance_path = os.path.join(
-                    reflectance_dir,
-                    f"{name}_{file_id}.tif"
-                )
-
-                prepare_reflectance_raster(
-                    input_file,
-                    name,
-                    reflectance_path,
-                    target_crs
-                )
-
-                merge_files.append(reflectance_path)
-                continue
-
-            if source_crs == target_crs:
-                merge_files.append(input_file)
-                continue
-
-            file_id = hashlib.sha256(
-                os.path.abspath(input_file).encode("utf-8")
-            ).hexdigest()[:16]
-            target_tag = target_crs.replace(":", "_")
-            output_file = os.path.join(
-                temp_dir, f"{name}_{file_id}_{target_tag}.tif"
-            )
-            temp_file = output_file + ".tmp.tif"
-
-            if is_valid_raster(output_file):
-                merge_files.append(output_file)
-                continue
-
-            if os.path.exists(temp_file):
-                os.remove(temp_file)
-
-            processing.run("gdal:warpreproject", {
-                "INPUT": input_file,
-                "SOURCE_CRS": source_crs,
-                "TARGET_CRS": target_crs,
-                "RESAMPLING": 0,
-                "NODATA": None,
-                "TARGET_RESOLUTION": None,
-                "OPTIONS": "",
-                "DATA_TYPE": 0,
-                "TARGET_EXTENT": None,
-                "TARGET_EXTENT_CRS": None,
-                "MULTITHREADING": False,
-                "EXTRA": "-wo NUM_THREADS=1",
-                "OUTPUT": temp_file,
-            })
-
-            if not is_valid_raster(temp_file):
-                raise RuntimeError(f"Reprojekcijos rezultatas netinkamas: {temp_file}")
-            os.replace(temp_file, output_file)
-            merge_files.append(output_file)
-
-        except Exception as error:
-            print(f"{name}: reprojekcijos klaida: {error}")
-            return False
+    try:
+        merge_files = _prepare_mosaic_inputs(
+            files, name, output_dir, temp_dir, target_crs, product_signature
+        )
+    except Exception as error:
+        print(f"{name}: reprojekcijos klaida: {error}")
+        return False
 
     if not merge_files:
         print(f"{name}: nėra rastrų mozaikai.")
@@ -458,79 +549,15 @@ def process_raster(date, name, pattern, target_crs=None, signature=None):
 
     vrt_path = os.path.join(vrt_dir, f"{name}_mosaic.vrt")
     try:
-        if os.path.exists(vrt_path):
-            os.remove(vrt_path)
-        processing.run("gdal:buildvirtualraster", {
-            "INPUT": merge_files,
-            "RESOLUTION": 0,
-            "SEPARATE": False,
-            "PROJ_DIFFERENCE": False,
-            "ADD_ALPHA": False,
-            "ASSIGN_CRS": target_crs,
-            "RESAMPLING": 0,
-            # "SRC_NODATA": None, # if name == "TCI_10m" else "0",
-            "SRC_NODATA": "-9999" if spectral_band else None,
-            "EXTRA": "",
-            "OUTPUT": vrt_path,
-        })
-
-        temp_clipped = clipped_path + ".tmp.tif"
-        if os.path.exists(temp_clipped):
-            os.remove(temp_clipped)
-
-        print(f"Apkarpoma pagal AOI: {config.AOI_FILE}")
-        processing.run("gdal:cliprasterbymasklayer", {
-            "INPUT": vrt_path,
-            "MASK": os.path.abspath(os.fspath(config.AOI_FILE)),
-            "SOURCE_CRS": target_crs,
-            "TARGET_CRS": target_crs,
-            # "NODATA": None if name == "TCI_10m" else 0,
-            # "ALPHA_BAND": name == "TCI_10m",
-            # "NODATA": -9999 if name not in ("TCI_10m", "SCL_20m") else None,
-            "NODATA": -9999 if spectral_band else (
-                None if name == "TCI_10m" else 0
-            ),
-            "ALPHA_BAND": name == "TCI_10m",
-            # "ALPHA_BAND": False,
-            "CROP_TO_CUTLINE": True,
-            "KEEP_RESOLUTION": True,
-            "SET_RESOLUTION": False,
-            "X_RESOLUTION": None,
-            "Y_RESOLUTION": None,
-            "MULTITHREADING": True,
-            "OPTIONS": "TILED=YES|COMPRESS=LZW|BIGTIFF=IF_SAFER",
-            # "DATA_TYPE": 0,
-            "DATA_TYPE": 6 if spectral_band else 0, #tvarkyti
-            "EXTRA": "-wo NUM_THREADS=ALL_CPUS",
-            "OUTPUT": temp_clipped,
-        })
-
-        if not is_valid_raster(temp_clipped):
-            raise RuntimeError("Apkarpymo rezultatas netinkamas arba tuščias.")
-
-        if os.path.exists(signature_path):
-            os.remove(signature_path)
-        if os.path.exists(product_signature_path):
-            os.remove(product_signature_path)
-        os.replace(temp_clipped, clipped_path)
-        _write_signature(signature_path, signature)
-        _write_signature(
-            algorithm_signature_path,
-            expected_algorithm
-        )
-        _write_signature(
-            product_signature_path,
-            product_signature
-        )
+        _build_mosaic(vrt_path, merge_files, target_crs, spectral_band)
+        temp_clipped = _clip_mosaic(vrt_path, clipped_path, name, target_crs, spectral_band)
+        _save_raster_result(temp_clipped, clipped_path, signature, product_signature, expected_algorithm)
         print(f"{name} BAIGTA: {clipped_path}")
         return True
 
     except Exception as error:
         print(f"{name}: VRT / apkarpymo klaida: {error}")
         return False
-
-
-
 
 
 def process_all_rasters(
