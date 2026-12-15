@@ -1,7 +1,5 @@
 import os
 import requests
-
-# from config import DOWNLOAD_BASE_DIR
 import config
 import time, re
 from auth import get_download_token
@@ -100,6 +98,130 @@ class DownloadControl:
         with self._lock:
             return self._event.is_set() and self.delete_downloaded
 
+def _send_download_request(session, url, headers, token):
+    """Send a streaming request with the supplied access token."""
+    session.headers["Authorization"] = f"Bearer {token}"
+    return session.get(
+        url,
+        headers=headers,
+        stream=True,
+        timeout=(15, 120),
+        allow_redirects=True,
+    )
+
+
+def _get_download_response(session, url, downloaded):
+    """Request the remaining bytes and refresh an expired token once."""
+    headers = {"Accept-Encoding": "identity"}
+    if downloaded > 0:
+        headers["Range"] = f"bytes={downloaded}-"
+
+    response = _send_download_request(
+        session, url, headers, get_download_token()
+    )
+    if response.status_code == 401:
+        response.close()
+        response = _send_download_request(
+            session, url, headers, get_download_token(force_refresh=True)
+        )
+    return response
+
+
+def _response_details(response, downloaded, report):
+    """Determine the file mode, starting offset and expected file size."""
+    if response.status_code == 206:
+        content_range = response.headers.get("Content-Range", "")
+        match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", content_range)
+        if not match or int(match.group(1)) != downloaded:
+            raise RuntimeError("Netinkamas Content-Range atsakymas.")
+
+        total_size = int(match.group(3))
+        report(
+            f"[RESUME] Tęsiama nuo {downloaded / 1024 / 1024:.1f} MB.",
+            event="resume",
+        )
+        return "ab", downloaded, total_size
+
+    if response.status_code == 200:
+        if downloaded > 0:
+            report(
+                "[INFO] Serveris nepalaiko pratęsimo. Siunčiama iš naujo.",
+                event="restart",
+            )
+        return "wb", 0, int(response.headers.get("Content-Length", 0))
+
+    raise RuntimeError(f"Netikėtas HTTP atsakymas: {response.status_code}")
+
+
+def _check_download_size(downloaded, total_size):
+    """Reject empty or incomplete downloads."""
+    if downloaded == 0:
+        raise RuntimeError("Gautas tuščias failas.")
+    if total_size and downloaded != total_size:
+        raise requests.exceptions.ConnectionError("Gautas ne visas failas.")
+
+
+def _report_progress(report, product_id, index, total_products,
+                     downloaded, total_size):
+    """Report the current download progress using the existing event format."""
+    percent = min(100, downloaded * 100 / total_size) if total_size > 0 else None
+    report(
+        f"{product_id}: {downloaded / 1024 / 1024:.1f} MB",
+        event="progress",
+        index=index,
+        total=total_products,
+        product=product_id,
+        downloaded=downloaded,
+        total_bytes=total_size,
+        percent=percent,
+    )
+
+
+def _write_download_response(response, part_path, downloaded, product_id,
+                             index, total_products, report, is_cancelled):
+    """Write streamed data and preserve cancellation and progress behavior."""
+    response.raise_for_status()
+    mode, downloaded, total_size = _response_details(response, downloaded, report)
+
+    with open(part_path, mode) as file:
+        for chunk in response.iter_content(chunk_size=1024 * 1024):
+            if is_cancelled():
+                return False
+            if not chunk:
+                continue
+            file.write(chunk)
+            downloaded += len(chunk)
+            _report_progress(
+                report, product_id, index, total_products, downloaded, total_size
+            )
+
+    _check_download_size(downloaded, total_size)
+    return not is_cancelled()
+
+
+def _is_retryable_error(error):
+    """Retry request errors except non-transient HTTP errors."""
+    if not isinstance(error, requests.exceptions.HTTPError):
+        return True
+    status = error.response.status_code if error.response is not None else None
+    return status in (408, 429, 500, 502, 503, 504)
+
+
+def _wait_for_retry(error, attempt, max_retries, report, is_cancelled):
+    """Wait using the existing backoff while allowing cancellation."""
+    delay = min(5 * (2 ** attempt), 60)
+    report(f"[WARNING] Nutrūko ryšys: {error}", event="retry")
+    report(
+        f"[RETRY] Bandymas {attempt + 1}/{max_retries} po {delay} sek.",
+        event="retry",
+    )
+    for _ in range(delay * 10):
+        if is_cancelled():
+            return False
+        time.sleep(0.1)
+    return True
+
+
 def download_with_retry(
     session,
     url,
@@ -111,212 +233,29 @@ def download_with_retry(
     is_cancelled,
     max_retries=5
 ):
-
+    """Download a product, retrying transient failures without changing its API."""
     for attempt in range(max_retries + 1):
-
         if is_cancelled():
             return False
 
         try:
-
-            downloaded = (
-                os.path.getsize(part_path)
-                if os.path.isfile(part_path)
-                else 0
-            )
-
-            headers = {
-                "Accept-Encoding": "identity"
-            }
-
-            if downloaded > 0:
-                headers["Range"] = f"bytes={downloaded}-"
-
-            token = get_download_token()
-
-            session.headers["Authorization"] = (
-                f"Bearer {token}"
-            )
-
-            response = session.get(
-                url,
-                headers=headers,
-                stream=True,
-                timeout=(15, 120),
-                allow_redirects=True
-            )
-
-            if response.status_code == 401:
-
-                response.close()
-
-                token = get_download_token(
-                    force_refresh=True
-                )
-
-                session.headers["Authorization"] = (
-                    f"Bearer {token}"
-                )
-
-                response = session.get(
-                    url,
-                    headers=headers,
-                    stream=True,
-                    timeout=(15, 120),
-                    allow_redirects=True
-                )
-
+            downloaded = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+            response = _get_download_response(session, url, downloaded)
             with response:
-
-                response.raise_for_status()
-
-                if response.status_code == 206:
-
-                    content_range = response.headers.get(
-                        "Content-Range", ""
-                    )
-
-                    match = re.fullmatch(
-                        r"bytes (\d+)-(\d+)/(\d+)",
-                        content_range
-                    )
-
-                    if (
-                        not match
-                        or int(match.group(1)) != downloaded
-                    ):
-                        raise RuntimeError(
-                            "Netinkamas Content-Range atsakymas."
-                        )
-
-                    total_size = int(match.group(3))
-                    mode = "ab"
-
-                    report(
-                        f"[RESUME] Tęsiama nuo "
-                        f"{downloaded / 1024 / 1024:.1f} MB.",
-                        event="resume"
-                    )
-
-                elif response.status_code == 200:
-
-                    if downloaded > 0:
-
-                        report(
-                            "[INFO] Serveris nepalaiko "
-                            "pratęsimo. Siunčiama iš naujo.",
-                            event="restart"
-                        )
-
-                    downloaded = 0
-                    mode = "wb"
-
-                    total_size = int(
-                        response.headers.get(
-                            "Content-Length", 0
-                        )
-                    )
-
-                else:
-                    raise RuntimeError(
-                        f"Netikėtas HTTP atsakymas: "
-                        f"{response.status_code}"
-                    )
-
-                with open(part_path, mode) as file:
-
-                    for chunk in response.iter_content(
-                        chunk_size=1024 * 1024
-                    ):
-
-                        if is_cancelled():
-                            return False
-
-                        if not chunk:
-                            continue
-
-                        file.write(chunk)
-
-                        downloaded += len(chunk)
-
-                        percent = (
-                            min(
-                                100,
-                                downloaded * 100 / total_size
-                            )
-                            if total_size > 0
-                            else None
-                        )
-
-                        report(
-                            f"{product_id}: "
-                            f"{downloaded / 1024 / 1024:.1f} MB",
-                            event="progress",
-                            index=index,
-                            total=total_products,
-                            product=product_id,
-                            downloaded=downloaded,
-                            total_bytes=total_size,
-                            percent=percent
-                        )
-
-                if downloaded == 0:
-                    raise RuntimeError(
-                        "Gautas tuščias failas."
-                    )
-
-                if total_size and downloaded != total_size:
-                    raise requests.exceptions.ConnectionError(
-                        "Gautas ne visas failas."
-                    )
-
-                return not is_cancelled()
-
+                return _write_download_response(
+                    response, part_path, downloaded, product_id,
+                    index, total_products, report, is_cancelled,
+                )
         except requests.exceptions.RequestException as exc:
-
             if is_cancelled():
                 return False
-
-            if isinstance(
-                exc,
-                requests.exceptions.HTTPError
-            ):
-                status = (
-                    exc.response.status_code
-                    if exc.response is not None
-                    else None
-                )
-
-                if status not in (
-                    408, 429, 500, 502, 503, 504
-                ):
-                    raise
-
-            if attempt >= max_retries:
+            if not _is_retryable_error(exc) or attempt >= max_retries:
                 raise
-
-            delay = min(5 * (2 ** attempt), 60)
-
-            report(
-                f"[WARNING] Nutrūko ryšys: {exc}",
-                event="retry"
-            )
-
-            report(
-                f"[RETRY] Bandymas "
-                f"{attempt + 1}/{max_retries} "
-                f"po {delay} sek.",
-                event="retry"
-            )
-
-            for _ in range(delay * 10):
-
-                if is_cancelled():
-                    return False
-
-                time.sleep(0.1)
+            if not _wait_for_retry(exc, attempt, max_retries, report, is_cancelled):
+                return False
 
     return False
+
 
 def download_products(
     downloads,
