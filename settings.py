@@ -22,14 +22,13 @@ class SettingsError(Exception):
     pass
 
 
-def validate_settings(settings):
-    if not isinstance(settings, dict):
-        raise SettingsError("Nustatymai turi buti JSON objektas.")
-
+def _validate_required_fields(settings):
     for key in DEFAULT_SETTINGS:
         if key not in settings:
             raise SettingsError(f"Truksta nustatymo: {key}")
 
+
+def _validate_dates(settings):
     for key in ("start_date", "end_date"):
         try:
             date.fromisoformat(settings[key])
@@ -43,6 +42,8 @@ def validate_settings(settings):
             "Pradzios data negali buti velesne uz pabaigos data."
         )
 
+
+def _validate_numeric_values(settings):
     for key in ("max_cloud", "min_coverage", "max_cloud_over_lt"):
         value = settings[key]
 
@@ -54,13 +55,26 @@ def validate_settings(settings):
                 f"{key} turi buti intervale nuo 0 iki 100."
             )
 
+
+def _validate_paths(settings):
     if not isinstance(settings["aoi_file"], str) or not settings["aoi_file"].strip():
         raise SettingsError("aoi_file turi buti netuscias kelias.")
 
     if not isinstance(settings["download_base_dir"], str):
         raise SettingsError("download_base_dir turi buti tekstas.")
 
+
+def validate_settings(settings):
+    if not isinstance(settings, dict):
+        raise SettingsError("Nustatymai turi buti JSON objektas.")
+
+    _validate_required_fields(settings)
+    _validate_dates(settings)
+    _validate_numeric_values(settings)
+    _validate_paths(settings)
+
     return settings
+
 
 
 def load_settings():
