@@ -1,0 +1,2 @@
+APP_NAME = "DL"
+APP_VERSION = "0.1.1"

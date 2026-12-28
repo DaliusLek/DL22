@@ -1,4 +1,3 @@
-auth.py
 .env
 .env.*
 !.env.example
@@ -63,3 +62,31 @@ kd2_p3.py
 # Old source versions
 cleanup_old.py
 raster_processing_old.py
+
+
+# Application build
+build/
+dist/
+qgis_runtime/
+*.exe
+*.msi
+
+# Local application settings
+.sentinel_gui_settings*.json
+state/
+datasets/
+downloads/
+
+# Temporary processing files
+reflectance_temp/
+*.tmp
+*.log
+
+# Development reports
+.complexipy_cache/
+coverage_p5_1/
+coverage_p5_2/
+
+# Old GUI versions
+gui/main_window1.ui
+gui/main_window2.ui

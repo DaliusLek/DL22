@@ -8,11 +8,66 @@ from pathlib import Path
 
 from metadata import set_validation_status
 
-QGIS_ROOT = r"C:\Program Files\QGIS 3.44.12"
-QGIS_PYTHON = os.path.join(QGIS_ROOT, "bin", "python.exe")
-PYTHON_HOME = os.path.join(QGIS_ROOT, "apps", "Python312")
-QGIS_PREFIX = os.path.join(QGIS_ROOT, "apps", "qgis-ltr")
-QGIS_PYTHON_PATH = os.path.join(QGIS_PREFIX, "python")
+# QGIS_ROOT = r"C:\Program Files\QGIS 3.44.12"
+# QGIS_PYTHON = os.path.join(QGIS_ROOT, "bin", "python.exe")
+# PYTHON_HOME = os.path.join(QGIS_ROOT, "apps", "Python312")
+# QGIS_PREFIX = os.path.join(QGIS_ROOT, "apps", "qgis-ltr")
+# QGIS_PYTHON_PATH = os.path.join(QGIS_PREFIX, "python")
+
+from qgis_environment import detect_qgis, build_qgis_environment
+from external_process import external_popen
+from app_paths import (
+    LOGS_DIR,
+    resolve_aoi_path,
+    resolve_data_path,
+)
+
+QGIS_ENVIRONMENT = None
+
+QGIS_ROOT = None
+QGIS_PYTHON = None
+PYTHON_HOME = None
+QGIS_PREFIX = None
+QGIS_PYTHON_PATH = None
+QGIS_QT_ROOT = None
+QGIS_QT_PLUGINS = None
+QGIS_GDAL_DATA = None
+
+
+def initialize_qgis():
+    global QGIS_ENVIRONMENT
+    global QGIS_ROOT
+    global QGIS_PYTHON
+    global PYTHON_HOME
+    global QGIS_PREFIX
+    global QGIS_PYTHON_PATH
+    global QGIS_QT_ROOT
+    global QGIS_QT_PLUGINS
+    global QGIS_GDAL_DATA
+
+    if QGIS_ENVIRONMENT is not None:
+        return True
+
+    environment = detect_qgis()
+
+    if environment is None:
+        print("Nerasta veikianti QGIS aplinka.", flush=True)
+        return False
+
+    QGIS_ROOT = str(environment.root)
+    QGIS_PYTHON = str(environment.python)
+    PYTHON_HOME = str(environment.python_home)
+    QGIS_PREFIX = str(environment.prefix)
+    QGIS_PYTHON_PATH = str(environment.python_path)
+    QGIS_QT_ROOT = str(environment.qt_root)
+    QGIS_QT_PLUGINS = str(environment.qt_plugins)
+    QGIS_GDAL_DATA = str(environment.gdal_data)
+
+    QGIS_ENVIRONMENT = environment
+
+    print(f"Naudojama QGIS aplinka: {QGIS_ROOT}", flush=True)
+
+    return True
 
 
 def get_qgis_script_path():
@@ -29,9 +84,12 @@ def get_qgis_script_path():
 
 
 def _log_path():
-    directory = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "SentinelLT" / "logs"
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory / "qgis_last_run.log"
+    LOGS_DIR.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    return LOGS_DIR / "qgis_last_run.log"
 
 
 def _write_log(mode, date, command=None, result=None, error=None):
@@ -50,24 +108,73 @@ def _write_log(mode, date, command=None, result=None, error=None):
         print(f"Diagnostikos klaida: {error}", flush=True)
 
 
-def _clean_external_path(original_path):
-    if not getattr(sys, "frozen", False):
-        return original_path
-    roots = [sys._MEIPASS, str(Path(sys.executable).resolve().parent)]
-    roots = [os.path.normcase(os.path.normpath(p)) for p in roots]
-    result = []
-    for part in original_path.split(os.pathsep):
-        if not part:
-            continue
-        normalized = os.path.normcase(os.path.normpath(part))
-        if not any(normalized == root or normalized.startswith(root + os.sep) for root in roots):
-            result.append(part)
-    return os.pathsep.join(result)
+# def _clean_external_path(original_path):
+#     if not getattr(sys, "frozen", False):
+#         return original_path
+#     roots = [sys._MEIPASS, str(Path(sys.executable).resolve().parent)]
+#     roots = [os.path.normcase(os.path.normpath(p)) for p in roots]
+#     result = []
+#     for part in original_path.split(os.pathsep):
+#         if not part:
+#             continue
+#         normalized = os.path.normcase(os.path.normpath(part))
+#         if not any(normalized == root or normalized.startswith(root + os.sep) for root in roots):
+#             result.append(part)
+#     return os.pathsep.join(result)
 
 
-def _build_environment(script_path, data_dir, territory_file, selected_rasters, selected_indices):
-    env = os.environ.copy()
-    env.update(QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+
+# def _build_environment(script_path, data_dir, territory_file, selected_rasters, selected_indices):
+#     env = os.environ.copy()
+#     env.update(QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+#     for key, value in (
+#         ("SENTINEL_SELECTED_RASTERS", selected_rasters),
+#         ("SENTINEL_SELECTED_INDICES", selected_indices),
+#     ):
+#         if value is None:
+#             env.pop(key, None)
+#         else:
+#             env[key] = json.dumps(value)
+#     for key, value in (
+#         ("SENTINEL_DOWNLOAD_BASE_DIR", data_dir),
+#         ("SENTINEL_AOI_FILE", territory_file),
+#     ):
+#         if value:
+#             env[key] = os.path.abspath(value)
+#         else:
+#             env.pop(key, None)
+#     env["PYTHONHOME"] = PYTHON_HOME
+#     env["QGIS_PREFIX_PATH"] = QGIS_PREFIX
+#     env["PYTHONPATH"] = os.pathsep.join([
+#         os.path.dirname(script_path), QGIS_PYTHON_PATH,
+#         os.path.join(QGIS_PYTHON_PATH, "plugins"),
+#     ])
+#     # qt_plugins = os.path.join(QGIS_ROOT, "apps", "qt5", "plugins")
+#     qt_plugins = QGIS_QT_PLUGINS
+#     env["QT_PLUGIN_PATH"] = qt_plugins
+#     env["QT_QPA_PLATFORM_PLUGIN_PATH"] = os.path.join(qt_plugins, "platforms")
+#     # env["GDAL_DATA"] = os.path.join(QGIS_ROOT, "apps", "gdal", "share", "gdal")
+#     env["GDAL_DATA"] = QGIS_GDAL_DATA
+#     env["PATH"] = os.pathsep.join([
+#         os.path.join(QGIS_ROOT, "bin"), PYTHON_HOME,
+#         os.path.join(PYTHON_HOME, "Scripts"), os.path.join(QGIS_PREFIX, "bin"),
+#         # os.path.join(QGIS_ROOT, "apps", "qt5", "bin"),
+#         os.path.join(QGIS_QT_ROOT, "bin"),
+#         _clean_external_path(env.get("PATH", "")),
+#     ])
+#     return env
+
+
+
+def _build_environment(
+    script_path,
+    data_dir,
+    territory_file,
+    selected_rasters,
+    selected_indices,
+):
+    env = build_qgis_environment(QGIS_ENVIRONMENT)
+
     for key, value in (
         ("SENTINEL_SELECTED_RASTERS", selected_rasters),
         ("SENTINEL_SELECTED_INDICES", selected_indices),
@@ -76,36 +183,39 @@ def _build_environment(script_path, data_dir, territory_file, selected_rasters, 
             env.pop(key, None)
         else:
             env[key] = json.dumps(value)
-    for key, value in (
-        ("SENTINEL_DOWNLOAD_BASE_DIR", data_dir),
-        ("SENTINEL_AOI_FILE", territory_file),
+
+    for key, value, resolver in (
+        (
+            "SENTINEL_DOWNLOAD_BASE_DIR",
+            data_dir,
+            resolve_data_path,
+        ),
+        (
+            "SENTINEL_AOI_FILE",
+            territory_file,
+            resolve_aoi_path,
+        ),
     ):
         if value:
-            env[key] = os.path.abspath(value)
+            env[key] = resolver(value)
         else:
             env.pop(key, None)
-    env["PYTHONHOME"] = PYTHON_HOME
-    env["QGIS_PREFIX_PATH"] = QGIS_PREFIX
+
     env["PYTHONPATH"] = os.pathsep.join([
-        os.path.dirname(script_path), QGIS_PYTHON_PATH,
-        os.path.join(QGIS_PYTHON_PATH, "plugins"),
+        os.path.dirname(script_path),
+        env["PYTHONPATH"],
     ])
-    qt_plugins = os.path.join(QGIS_ROOT, "apps", "qt5", "plugins")
-    env["QT_PLUGIN_PATH"] = qt_plugins
-    env["QT_QPA_PLATFORM_PLUGIN_PATH"] = os.path.join(qt_plugins, "platforms")
-    env["GDAL_DATA"] = os.path.join(QGIS_ROOT, "apps", "gdal", "share", "gdal")
-    env["PATH"] = os.pathsep.join([
-        os.path.join(QGIS_ROOT, "bin"), PYTHON_HOME,
-        os.path.join(PYTHON_HOME, "Scripts"), os.path.join(QGIS_PREFIX, "bin"),
-        os.path.join(QGIS_ROOT, "apps", "qt5", "bin"),
-        _clean_external_path(env.get("PATH", "")),
-    ])
+
     return env
 
 
 def _execute_qgis(date, mode, data_dir, territory_file, selected_rasters, selected_indices):
     command = None
     try:
+        if not initialize_qgis():
+            raise RuntimeError(
+                "Nerasta suderinama QGIS aplinka."
+            )
         for label, path in (("QGIS Python", QGIS_PYTHON), ("Python HOME", PYTHON_HOME), ("QGIS moduliai", QGIS_PYTHON_PATH)):
             if not os.path.exists(path):
                 raise FileNotFoundError(f"{label} nerastas: {path}")
@@ -114,19 +224,8 @@ def _execute_qgis(date, mode, data_dir, territory_file, selected_rasters, select
         env = _build_environment(script_path, data_dir, territory_file, selected_rasters, selected_indices)
         kwargs = dict(env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                       encoding="utf-8", errors="replace")
-        if os.name == "nt":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        if os.name == "nt" and getattr(sys, "frozen", False):
-            import ctypes
-            kernel = ctypes.windll.kernel32
-            if not kernel.SetDllDirectoryW(None):
-                raise OSError("Nepavyko atstatyti DLL paieškos katalogo")
-            try:
-                process = subprocess.Popen(command, **kwargs)
-            finally:
-                kernel.SetDllDirectoryW(str(sys._MEIPASS))
-        else:
-            process = subprocess.Popen(command, **kwargs)
+        process = external_popen(command, **kwargs)
+        
         stdout, stderr = process.communicate()
         result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
         _write_log(mode, date, command=command, result=result)

@@ -1,10 +1,15 @@
-
 import json
 from datetime import date
 from pathlib import Path
+from app_paths import (
+    BACKEND_SETTINGS_PATH,
+    resource_path,
+    write_json_atomic,
+)
 
-
-SETTINGS_FILE = Path(__file__).resolve().parent / "settings.json"
+# SETTINGS_FILE = Path(__file__).resolve().parent / "settings.json"
+SETTINGS_FILE = BACKEND_SETTINGS_PATH
+DEFAULT_SETTINGS_FILE = resource_path("settings.json")
 
 DEFAULT_SETTINGS = {
     "aoi_file": "LR Teritorija.geojson",
@@ -78,17 +83,28 @@ def validate_settings(settings):
 
 
 def load_settings():
-    if not SETTINGS_FILE.exists():
-        raise SettingsError(
-            f"Nerastas nustatymu failas: {SETTINGS_FILE}"
-        )
-
     try:
-        with SETTINGS_FILE.open("r", encoding="utf-8") as file:
+        if not SETTINGS_FILE.exists():
+
+            if DEFAULT_SETTINGS_FILE.is_file():
+                with DEFAULT_SETTINGS_FILE.open(
+                    "r", encoding="utf-8"
+                ) as file:
+                    settings = json.load(file)
+            else:
+                settings = dict(DEFAULT_SETTINGS)
+
+            validate_settings(settings)
+            save_settings(settings)
+
+        with SETTINGS_FILE.open(
+            "r", encoding="utf-8"
+        ) as file:
             settings = json.load(file)
+
     except (OSError, json.JSONDecodeError) as error:
         raise SettingsError(
-            f"Nepavyko nuskaityti settings.json: {error}"
+            f"Nepavyko nuskaityti nustatymų: {error}"
         ) from error
 
     return validate_settings(settings)
@@ -98,10 +114,12 @@ def save_settings(settings):
     validate_settings(settings)
 
     try:
-        with SETTINGS_FILE.open("w", encoding="utf-8") as file:
-            json.dump(settings, file, ensure_ascii=False, indent=4)
-            file.write("\n")
+        write_json_atomic(
+            SETTINGS_FILE,
+            settings,
+        )
+
     except OSError as error:
         raise SettingsError(
-            f"Nepavyko issaugoti nustatymu: {error}"
+            f"Nepavyko išsaugoti nustatymų: {error}"
         ) from error

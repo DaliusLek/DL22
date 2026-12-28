@@ -192,7 +192,7 @@ def _delete_temporary_dirs(processed_dir, errors):
     """Remove only the permitted temporary processing directories."""
     deleted_folders = 0
     freed_bytes = 0
-    for folder_name in ("temp_reprojected", "vrt"):
+    for folder_name in ("temp_reprojected", "vrt", "reflectance_temp"):
         temp_dir = processed_dir / folder_name
 
         if not temp_dir.exists():

@@ -1,19 +1,65 @@
 """SentinelLT startup launcher. Use as PyInstaller entry point."""
 import sys
 import traceback
+import os
+from qgis_setup_dialog import QgisSetupDialog
+from version import APP_NAME, APP_VERSION
+
+os.environ["PYTHONIOENCODING"] = "utf-8"
+os.environ["PYTHONUTF8"] = "1"
+
+for stream in (sys.stdout, sys.stderr):
+    if stream is not None and hasattr(stream, "reconfigure"):
+        stream.reconfigure(
+            encoding="utf-8",
+            errors="replace",
+        )
 
 from PySide6.QtCore import Qt, QThread, Signal, QTimer, QEasingCurve, QPropertyAnimation, QRect
 from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout, QLabel, QMessageBox
 
+FORCE_QGIS_SETUP_TEST = False
+
+# class ImportWorker(QThread):
+#     imported = Signal()
+#     failed = Signal(str)
+
+#     def run(self):
+#         try:
+#             import gui_app  # noqa: F401; do not create Qt widgets in this thread
+#             self.imported.emit()
+#         except Exception:
+#             self.failed.emit(traceback.format_exc())
 
 class ImportWorker(QThread):
     imported = Signal()
     failed = Signal(str)
+    status = Signal(str)
+    environment_checked = Signal(bool)
 
     def run(self):
         try:
-            import gui_app  # noqa: F401; do not create Qt widgets in this thread
+            self.status.emit(
+                "Tikrinama QGIS aplinka..."
+            )
+
+            from qgis_runner import initialize_qgis
+
+            if FORCE_QGIS_SETUP_TEST:
+                qgis_ready = False
+            else:
+                qgis_ready = initialize_qgis()
+
+            self.environment_checked.emit(qgis_ready)
+
+            self.status.emit(
+                "Įkeliami programos moduliai..."
+            )
+
+            import gui_app
+
             self.imported.emit()
+
         except Exception:
             self.failed.emit(traceback.format_exc())
 
@@ -43,7 +89,8 @@ class MovingBar(QWidget):
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("DL")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
 
     splash = QWidget(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
     splash.setObjectName("splash")
@@ -82,28 +129,96 @@ def main():
     worker = ImportWorker()
     app._import_worker = worker  # prevent premature garbage collection
 
+    app.qgis_ready = False
+
+    def save_environment_status(ready):
+        app.qgis_ready = ready
+
+
     def show_error(details):
         bar.animation.stop()
         splash.close()
         QMessageBox.critical(None, "app'so paleidimo klaida", details)
         app.quit()
 
+    # def open_main_window():
+    #     try:
+    #         subtitle.setText("Ruošiama pagrindinė sąsaja...")
+    #         # Qt widgets must be created in the main thread.
+    #         import gui_app
+    #         window = gui_app.load_window()
+    #         controller = gui_app.MainWindowController(window)
+    #         window._controller = controller
+    #         app._main_window = window
+    #         window.show()
+    #         bar.animation.stop()
+    #         splash.close()
+    #         if not app.qgis_ready:
+    #             QMessageBox.warning(
+    #                 window,
+    #                 "Trūksta komponentų",
+    #                 "Kompiuteryje nerasta suderinama QGIS aplinka.\n\n"
+    #                 "Duomenų paieška ir atsisiuntimas galimi, "
+    #                 "tačiau apdorojimui reikalinga QGIS."
+    #             )
+    #     except Exception:
+    #         show_error(traceback.format_exc())
     def open_main_window():
         try:
-            subtitle.setText("Ruošiama pagrindinė sąsaja...")
-            # Qt widgets must be created in the main thread.
+            subtitle.setText(
+                "Atidaroma programa..."
+            )
+
+            if not app.qgis_ready:
+                bar.animation.stop()
+                splash.hide()
+
+                setup_dialog = QgisSetupDialog(
+                    test_mode=FORCE_QGIS_SETUP_TEST
+                )
+
+                setup_dialog.exec()
+
+                app.qgis_ready = setup_dialog.qgis_ready
+
             import gui_app
+
             window = gui_app.load_window()
-            controller = gui_app.MainWindowController(window)
+
+            controller = gui_app.MainWindowController(
+                window
+            )
+
             window._controller = controller
             app._main_window = window
+
             window.show()
+
             bar.animation.stop()
             splash.close()
+
+            if not app.qgis_ready:
+                QMessageBox.warning(
+                    window,
+                    "Trūksta komponentų",
+                    "Kompiuteryje nerasta suderinama "
+                    "QGIS aplinka.\n\n"
+                    "Duomenų paieška ir atsisiuntimas "
+                    "galimi, tačiau apdorojimui "
+                    "reikalinga QGIS."
+                )
+
         except Exception:
             show_error(traceback.format_exc())
 
-    worker.imported.connect(open_main_window)
+
+    worker.status.connect(subtitle.setText)
+    worker.environment_checked.connect(save_environment_status)
+    # worker.imported.connect(open_main_window)
+    worker.imported.connect(
+        open_main_window,
+        Qt.ConnectionType.QueuedConnection,
+    )
     worker.failed.connect(show_error)
     QTimer.singleShot(50, worker.start)
 

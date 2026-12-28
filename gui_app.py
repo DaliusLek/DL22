@@ -4,7 +4,8 @@ Integruoja esamus projekto servisus. Nustatymai saugomi atskirame JSON faile;
 Copernicus prisijungimo duomenys ten nekopijuojami.
 """
 from __future__ import annotations
-
+from api_settings_dialog import ApiSettingsDialog
+from credentials import has_api_credentials
 import inspect
 import json
 import sys
@@ -37,9 +38,13 @@ from download_service import prepare_date_download, start_date_download, save_da
 from local_data import get_downloaded_dates
 import config
 from download import DownloadControl
-
+from app_paths import (
+    GUI_SETTINGS_PATH,
+    LOGS_DIR,
+    write_json_atomic,
+)
 BASE_DIR = Path(__file__).resolve().parent
-SETTINGS_PATH = BASE_DIR / ".sentinel_gui_settings.json"
+SETTINGS_PATH = GUI_SETTINGS_PATH
 
 
 def _set_existing_attrs(module, names, value):
@@ -579,12 +584,7 @@ class ProcessingWorker(QObject):
             )
 
             if process_result is False:
-                log_path = (
-                    Path(os.environ.get("LOCALAPPDATA") or Path.home())
-                    / "SentinelLT"
-                    / "logs"
-                    / "qgis_last_run.log"
-                )
+                log_path = LOGS_DIR / "qgis_last_run.log"
 
                 if log_path.exists():
                     details = log_path.read_text(
@@ -989,6 +989,161 @@ class MainWindowController(QObject):
                 background: transparent;
                 border: none;
             """)
+
+
+    def setup_api_settings(self):
+
+        settings_layout = self.find(
+            QVBoxLayout,
+            "settingsPageLayout"
+        )
+
+        frame = QFrame()
+        frame.setObjectName("frameApiSettings")
+
+        frame.setStyleSheet("""
+            QFrame#frameApiSettings {
+                background-color: #FFFFFF;
+                border: 1px solid #DCE3ED;
+                border-radius: 10px;
+            }
+
+            QLabel {
+                background: transparent;
+                border: none;
+            }
+
+            QPushButton {
+                background-color: #EDF4FF;
+                color: #1769E8;
+                border: 1px solid #C7DBF7;
+                border-radius: 7px;
+                padding: 10px 14px;
+                font-weight: 600;
+            }
+
+            QPushButton:hover {
+                background-color: #DCEBFF;
+            }
+        """)
+
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(18, 18, 18, 18)
+        layout.setSpacing(10)
+
+        title = QLabel("Copernicus API")
+        title.setStyleSheet("""
+            font-size: 18px;
+            font-weight: bold;
+            color: #14243C;
+        """)
+
+        description = QLabel(
+            "Sentinel Hub API autentifikavimas, "
+            "reikalingas teritorijos debesuotumo analizei."
+        )
+        description.setWordWrap(True)
+        description.setStyleSheet("""
+            color: #64748B;
+            font-size: 12px;
+        """)
+
+        self.api_status = QLabel()
+
+        self.btn_api_settings = QPushButton(
+            "Konfigūruoti API"
+        )
+
+        self.btn_api_help = QPushButton(
+            "Kaip gauti raktus?"
+        )
+
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.btn_api_settings)
+        buttons.addWidget(self.btn_api_help)
+        buttons.addStretch()
+
+        layout.addWidget(title)
+        layout.addWidget(description)
+        layout.addWidget(self.api_status)
+        layout.addLayout(buttons)
+
+        processing_frame = self.find(
+            QFrame,
+            "frameSettingsProcessing"
+        )
+
+        index = settings_layout.indexOf(
+            processing_frame
+        )
+
+        settings_layout.insertWidget(
+            index + 1,
+            frame
+        )
+
+        self.btn_api_settings.clicked.connect(
+            self.open_api_settings
+        )
+
+        self.btn_api_help.clicked.connect(
+            lambda: QDesktopServices.openUrl(
+                QUrl(
+                    "https://documentation.dataspace.copernicus.eu/"
+                    "APIs/SentinelHub/Overview/Authentication.html"
+                )
+            )
+        )
+
+        self.refresh_api_status()
+
+
+    def refresh_api_status(self):
+
+        try:
+            configured = has_api_credentials()
+
+        except Exception:
+            self.api_status.setText(
+                "Nepavyko nuskaityti API raktų."
+            )
+            self.api_status.setStyleSheet(
+                "color: #B91C1C;"
+            )
+            return
+
+        if configured:
+            self.api_status.setText(
+                "API raktai sukonfigūruoti"
+            )
+            self.api_status.setStyleSheet(
+                "color: #15803D; font-weight: 600;"
+            )
+
+        else:
+            self.api_status.setText(
+                "API raktai nesukonfigūruoti"
+            )
+            self.api_status.setStyleSheet(
+                "color: #B45309; font-weight: 600;"
+            )
+
+
+    def open_api_settings(self):
+
+        if self.search_thread and self.search_thread.isRunning():
+            QMessageBox.warning(
+                self.window,
+                "Vyksta paieška",
+                "Prieš keisdami API raktus "
+                "užbaikite arba sustabdykite paiešką."
+            )
+            return
+
+        dialog = ApiSettingsDialog(self.window)
+        dialog.exec()
+
+        self.refresh_api_status()
 
     
     def setup_settings_page_style(self):
@@ -1480,6 +1635,7 @@ class MainWindowController(QObject):
 
         self.setup_data_page_style()
         self.setup_settings_page_style()
+        self.setup_api_settings()
         if self.processing_frame is None:
             raise RuntimeError(
                 "Nerastas frameProcessingProgress. "
@@ -1551,6 +1707,7 @@ class MainWindowController(QObject):
             self.search_table.itemSelectionChanged.connect(self.update_selection_count)
         if self.btn_process:
             self.btn_process.clicked.connect(self.process_selected)
+        apply_backend_settings(self.current_settings())
         self.refresh_data()
         for widget_type in (QPushButton, QCheckBox, QComboBox):
             for widget in self.window.findChildren(widget_type):
@@ -1692,11 +1849,20 @@ class MainWindowController(QObject):
 
     def save_settings(self):
         self._settings = self.current_settings()
+
         try:
-            SETTINGS_PATH.write_text(json.dumps(self._settings, ensure_ascii=False, indent=2), encoding="utf-8")
+            write_json_atomic(
+                SETTINGS_PATH,
+                self._settings,
+            )
+
         except OSError as exc:
-            self.set_status(f"Nepavyko išsaugoti nustatymų: {exc}")
+            self.set_status(
+                f"Nepavyko išsaugoti nustatymų: {exc}"
+            )
+
         apply_backend_settings(self._settings)
+
 
     def setup_defaults_and_settings(self):
         today = QDate.currentDate()
@@ -1752,6 +1918,41 @@ class MainWindowController(QObject):
     def start_search(self):
         if self.search_thread and self.search_thread.isRunning():
             return
+
+        try:
+            configured = has_api_credentials()
+
+        except Exception:
+            QMessageBox.warning(
+                self.window,
+                "Copernicus API",
+                "Nepavyko nuskaityti API raktų."
+            )
+            return
+
+        if not configured:
+
+            QMessageBox.information(
+                self.window,
+                "Copernicus API",
+                "Prieš atliekant paiešką reikia "
+                "sukonfigūruoti Copernicus API raktus."
+            )
+
+            self.open_api_settings()
+
+            try:
+                if not has_api_credentials():
+                    return
+
+            except Exception:
+                QMessageBox.warning(
+                    self.window,
+                    "Copernicus API",
+                    "Nepavyko nuskaityti API raktų."
+                )
+                return
+
         settings = self.current_settings()
         if settings["start_date"] > settings["end_date"]:
             QMessageBox.warning(self.window, "Datos neteisingos", "Pradžios data turi būti ankstesnė arba lygi pabaigos datai.")
