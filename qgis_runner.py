@@ -5,7 +5,10 @@ import sys
 import traceback
 from datetime import datetime
 from pathlib import Path
+import logging
+from app_logging import log_exception
 
+logger = logging.getLogger("DL.qgis")
 from metadata import set_validation_status
 
 # QGIS_ROOT = r"C:\Program Files\QGIS 3.44.12"
@@ -51,7 +54,8 @@ def initialize_qgis():
     environment = detect_qgis()
 
     if environment is None:
-        print("Nerasta veikianti QGIS aplinka.", flush=True)
+        # print("Nerasta veikianti QGIS aplinka.", flush=True)
+        logger.warning("Nerasta veikianti QGIS aplinka")
         return False
 
     QGIS_ROOT = str(environment.root)
@@ -65,8 +69,12 @@ def initialize_qgis():
 
     QGIS_ENVIRONMENT = environment
 
-    print(f"Naudojama QGIS aplinka: {QGIS_ROOT}", flush=True)
+    # print(f"Naudojama QGIS aplinka: {QGIS_ROOT}", flush=True)
 
+    logger.info(
+        "Naudojama QGIS aplinka: %s",
+        QGIS_ROOT,
+    )
     return True
 
 
@@ -83,29 +91,71 @@ def get_qgis_script_path():
     raise FileNotFoundError("Nerastas QGIS skriptas: " + ", ".join(map(str, candidates)))
 
 
-def _log_path():
+def _log_path(mode=None):
+
     LOGS_DIR.mkdir(
         parents=True,
         exist_ok=True,
     )
 
-    return LOGS_DIR / "qgis_last_run.log"
+    filenames = {
+        "processing": "qgis_processing.log",
+        "validation": "qgis_validation.log",
+    }
+
+    return LOGS_DIR / filenames.get(
+        mode,
+        "qgis_last_run.log",
+    )
 
 
-def _write_log(mode, date, command=None, result=None, error=None):
+
+def _write_log(
+    mode,
+    date,
+    command=None,
+    result=None,
+    error=None,
+):
     try:
-        with _log_path().open("w", encoding="utf-8") as file:
-            file.write(f"Time: {datetime.now().isoformat(timespec='seconds')}\n")
-            file.write(f"Mode: {mode}\nDate: {date}\nQGIS Python: {QGIS_PYTHON}\n")
-            file.write(f"QGIS script: {command[1] if command else '(not started)'}\n")
-            if result is not None:
-                file.write(f"Return code: {result.returncode}\n")
-                file.write("\n=== STDOUT ===\n" + (result.stdout or "(tuščia)\n"))
-                file.write("\n=== STDERR ===\n" + (result.stderr or "(tuščia)\n"))
-            if error is not None:
-                file.write("\n=== ERROR ===\n" + str(error) + "\n")
-    except Exception as error:
-        print(f"Diagnostikos klaida: {error}", flush=True)
+        lines = [
+            f"Time: {datetime.now().isoformat(timespec='seconds')}",
+            f"Mode: {mode}",
+            f"Date: {date}",
+            f"QGIS Python: {QGIS_PYTHON}",
+            f"QGIS script: {command[1] if command else '(not started)'}",
+        ]
+
+        if result is not None:
+            lines.extend([
+                f"Return code: {result.returncode}",
+                "\n=== STDOUT ===",
+                result.stdout or "(tuščia)",
+                "\n=== STDERR ===",
+                result.stderr or "(tuščia)",
+            ])
+
+        if error is not None:
+            lines.extend([
+                "\n=== ERROR ===",
+                str(error),
+            ])
+
+        content = "\n".join(lines) + "\n"
+
+        _log_path(mode).write_text(
+            content,
+            encoding="utf-8",
+        )
+
+        _log_path().write_text(
+            content,
+            encoding="utf-8",
+        )
+
+    except Exception:
+        log_exception("QGIS diagnostikos failo rašymo klaida")
+
 
 
 # def _clean_external_path(original_path):
@@ -224,20 +274,34 @@ def _execute_qgis(date, mode, data_dir, territory_file, selected_rasters, select
         env = _build_environment(script_path, data_dir, territory_file, selected_rasters, selected_indices)
         kwargs = dict(env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                       encoding="utf-8", errors="replace")
+        logger.info(
+            "Paleidžiamas QGIS. Režimas: %s, data: %s",
+            mode,
+            date,
+        )
         process = external_popen(command, **kwargs)
         
         stdout, stderr = process.communicate()
         result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
         _write_log(mode, date, command=command, result=result)
-        if stdout:
-            print(stdout, flush=True)
-        if stderr:
-            print(stderr, flush=True)
+        logger.log(
+            logging.INFO
+            if result.returncode == 0
+            else logging.ERROR,
+            "QGIS baigtas. Režimas: %s, grąžinimo kodas: %s",
+            mode,
+            result.returncode,
+        )
+        # if stdout:
+        #     print(stdout, flush=True)
+        # if stderr:
+        #     print(stderr, flush=True)
         return result.returncode == 0
     except Exception:
+        log_exception("QGIS proceso vykdymo klaida")
         error = traceback.format_exc()
         _write_log(mode, date, command=command, error=error)
-        print(error, flush=True)
+        # print(error, flush=True)
         return False
 
 

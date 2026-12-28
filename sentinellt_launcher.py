@@ -2,8 +2,33 @@
 import sys
 import traceback
 import os
-from qgis_setup_dialog import QgisSetupDialog
+if sys.stdout is None:
+    sys.stdout = open(
+        os.devnull,
+        "w",
+        encoding="utf-8",
+    )
+
+if sys.stderr is None:
+    sys.stderr = open(
+        os.devnull,
+        "w",
+        encoding="utf-8",
+    )
+
+from app_logging import (
+    setup_logging,
+    log_startup,
+    log_exception,
+    exception_details,
+)
+
 from version import APP_NAME, APP_VERSION
+
+logger = setup_logging()
+log_startup(APP_NAME, APP_VERSION)
+
+from qgis_setup_dialog import QgisSetupDialog
 
 os.environ["PYTHONIOENCODING"] = "utf-8"
 os.environ["PYTHONUTF8"] = "1"
@@ -39,6 +64,8 @@ class ImportWorker(QThread):
 
     def run(self):
         try:
+            logger.info("Pradedamas aplinkos tikrinimas")
+
             self.status.emit(
                 "Tikrinama QGIS aplinka..."
             )
@@ -52,15 +79,22 @@ class ImportWorker(QThread):
 
             self.environment_checked.emit(qgis_ready)
 
+            logger.info(
+                "QGIS aplinka paruošta: %s",
+                qgis_ready,
+            )
+
             self.status.emit(
                 "Įkeliami programos moduliai..."
             )
 
             import gui_app
+            logger.info("GUI moduliai sėkmingai įkelti")
 
             self.imported.emit()
 
         except Exception:
+            log_exception("Programos modulių įkėlimo klaida")
             self.failed.emit(traceback.format_exc())
 
 
@@ -91,7 +125,11 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)
+    logger.info("QApplication sukurta")
 
+    app.aboutToQuit.connect(
+        lambda: logger.info("Programa uždaroma")
+    )
     splash = QWidget(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
     splash.setObjectName("splash")
     splash.setFixedSize(390, 175)
@@ -136,9 +174,20 @@ def main():
 
 
     def show_error(details):
+
+        logger.error(
+            "Nepavyko paleisti pagrindinės sąsajos"
+        )
+
         bar.animation.stop()
         splash.close()
-        QMessageBox.critical(None, "app'so paleidimo klaida", details)
+
+        QMessageBox.critical(
+            None,
+            "Programos paleidimo klaida",
+            details,
+        )
+
         app.quit()
 
     # def open_main_window():
@@ -181,6 +230,11 @@ def main():
 
                 app.qgis_ready = setup_dialog.qgis_ready
 
+                logger.info(
+                    "QGIS konfigūravimas baigtas. Paruošta: %s",
+                    app.qgis_ready,
+                )
+
             import gui_app
 
             window = gui_app.load_window()
@@ -193,6 +247,7 @@ def main():
             app._main_window = window
 
             window.show()
+            logger.info("Pagrindinis programos langas atidarytas")
 
             bar.animation.stop()
             splash.close()
@@ -209,6 +264,7 @@ def main():
                 )
 
         except Exception:
+            log_exception("Pagrindinės sąsajos paleidimo klaida")
             show_error(traceback.format_exc())
 
 

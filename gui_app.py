@@ -16,7 +16,8 @@ import copy
 from datetime import date, datetime
 from auth import is_logged_in
 from pathlib import Path
-
+import logging
+from app_logging import log_exception
 from processing_options import ProcessingOptionsWidget
 
 from PySide6.QtCore import (
@@ -45,7 +46,7 @@ from app_paths import (
 )
 BASE_DIR = Path(__file__).resolve().parent
 SETTINGS_PATH = GUI_SETTINGS_PATH
-
+logger = logging.getLogger("DL.gui")
 
 def _set_existing_attrs(module, names, value):
     """Atnaujina konfigūracijos reikšmes ir moduliuose, kurie jas importavo tiesiogiai."""
@@ -178,6 +179,8 @@ class DownloadProgressDialog(QDialog):
     @Slot(str, object)
     def add_event(self, message, details):
         event = details.get("event", "")
+        if event != "progress":
+            logger.info("Atsisiuntimo etapas: %s", event)
 
         if event == "progress":
             index = details.get("index", 0)
@@ -285,10 +288,17 @@ class SearchWorker(QObject):
     @Slot()
     def run(self):
         try:
+            logger.info("Pradedama produktų paieška")
             apply_backend_settings(self.settings)
             result = call_search(self.settings, lambda event, **details: self.progress.emit(event, details), cancel_event=self.cancel_event)
+            logger.info(
+                "Paieška baigta. Rezultatų: %s. Sustabdyta: %s",
+                len(result.get("results", [])),
+                result.get("cancelled", False),
+            )
             self.succeeded.emit(result)
         except Exception as exc:
+            log_exception("Produktų paieškos klaida")
             self.failed.emit(f"{exc}\n\n{traceback.format_exc()}")
         finally:
             self.finished.emit()
@@ -315,7 +325,7 @@ class DownloadWorker(QObject):
     @Slot()
     def run(self):
         try:
-
+            logger.info("Pradedamas produktų atsisiuntimas")
             self.progress.emit(
                 "Ruošiamas produktų atsisiuntimo planas…",
                 {"event": "prepare"},
@@ -335,10 +345,19 @@ class DownloadWorker(QObject):
                     self.progress.emit(message, details or {}),
                 cancel_control=self.cancel_control,
             )
-
+            logger.info(
+                "Atsisiuntimas baigtas. "
+                "Atsisiųsta: %s, praleista: %s, "
+                "nepavyko: %s, sustabdyta: %s",
+                len(summary.get("successful", [])),
+                len(summary.get("skipped", [])),
+                len(summary.get("failed", [])),
+                summary.get("cancelled", False),
+            )
             self.succeeded.emit(summary)
 
         except Exception as exc:
+            log_exception("Produktų atsisiuntimo klaida")
             self.failed.emit(f"{exc}\n\n{traceback.format_exc()}")
 
         finally:
@@ -516,6 +535,10 @@ class ProcessingWorker(QObject):
     @Slot()
     def run(self):
         try:
+            logger.info(
+                "Pradedamas rastrų apdorojimas. Data: %s",
+                self.date_text,
+            )
             from extract import extract_products
             import qgis_runner
 
@@ -648,6 +671,7 @@ class ProcessingWorker(QObject):
             })
 
         except Exception as exc:
+            log_exception("Rastrų apdorojimo klaida")
             self.failed.emit(
                 f"{exc}\n\n{traceback.format_exc()}"
             )
@@ -1993,6 +2017,8 @@ class MainWindowController(QObject):
 
     @Slot(str, object)
     def on_search_progress(self, event, details):
+        if event != "search_page":
+            logger.info("Paieškos etapas: %s", event)
         messages = {
             "loading_aoi": "Įkeliama analizuojama teritorija…",
             "searching_products": "Ieškoma Sentinel-2 produktų…",
@@ -3186,6 +3212,12 @@ class MainWindowController(QObject):
 
     @Slot(str)
     def on_processing_log(self, message):
+
+        if message.startswith("[ERROR]"):
+            logger.error("Apdorojimo arba valymo klaida")
+        else:
+            logger.info("Apdorojimas: %s", message)
+
         self.processing_logs.appendPlainText(message)
 
         scrollbar = self.processing_logs.verticalScrollBar()

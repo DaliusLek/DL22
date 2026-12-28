@@ -110,6 +110,12 @@ def external_popen(command, **kwargs):
     if kwargs.get("env") is None:
         kwargs["env"] = clean_external_environment()
 
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            kwargs.get("creationflags", 0)
+            | subprocess.CREATE_NO_WINDOW
+        )
+
     with external_dll_context():
         return subprocess.Popen(
             command,

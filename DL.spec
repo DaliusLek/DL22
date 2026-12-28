@@ -1,6 +1,10 @@
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_all
-
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_dynamic_libs,
+    collect_submodules,
+    copy_metadata,
+)
 ROOT = Path(SPECPATH).resolve()
 
 datas = [
@@ -17,15 +21,43 @@ hiddenimports = [
     "credentials",
     "keyring.backends.Windows",
 ]
-# GIS bibliotekos
-for package in ("geopandas", "pyogrio", "keyring"):
-    package_datas, package_binaries, package_imports = collect_all(
-        package
+
+# GIS bibliotekos be testavimo modulių
+
+def include_module(name):
+    parts = name.split(".")
+
+    return not any(
+        part in ("test", "tests", "testing", "conftest")
+        for part in parts
     )
 
-    datas += package_datas
-    binaries += package_binaries
-    hiddenimports += package_imports
+
+for package in ("geopandas", "pyogrio"):
+
+    datas += collect_data_files(
+        package,
+        excludes=[
+            "**/tests/**",
+            "**/test/**",
+            "**/testing/**",
+        ],
+    )
+
+    binaries += collect_dynamic_libs(package)
+
+    hiddenimports += collect_submodules(
+        package,
+        filter=include_module,
+    )
+
+    datas += copy_metadata(package)
+
+
+# Windows Credential Manager
+
+datas += copy_metadata("keyring")
+
 
 
 # Skriptai, kuriuos vykdys atskiras QGIS Python
@@ -69,29 +101,35 @@ a = Analysis(
         "complexipy",
         "qgis",
         "osgeo",
+
+        # Testavimo moduliai
+        "geopandas.tests",
+        "pyogrio.tests",
+        "numpy.tests",
+        "pandas.tests",
+        "keyring.tests",
+
+        # Papildomos bibliotekos
+        "scipy",
+        "matplotlib",
+        "mpl_toolkits",
+        "PIL",
     ],
     noarchive=False,
 )
+
 
 pyz = PYZ(a.pure)
 
 exe = EXE(
     pyz,
     a.scripts,
+    a.binaries,
+    a.datas,
     [],
-    exclude_binaries=True,
     name="DL",
     debug=False,
     strip=False,
     upx=False,
-    console=True,
-)
-
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=False,
-    name="DL",
+    console=False,
 )
