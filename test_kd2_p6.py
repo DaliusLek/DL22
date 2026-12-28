@@ -25,7 +25,7 @@ def make_response(status, data, content_range=None):
 
     return response
 
-
+# keturi testavimo scenarijai:
 @pytest.mark.parametrize(
     "scenario", ["FT-01", "FT-02", "FT-03", "FT-04"]
 )
@@ -41,7 +41,7 @@ def test_download_recovery(tmp_path, scenario):
     original = buffer.getvalue()
     half = len(original) // 2
 
-    expected_hash = hashlib.sha256(original).hexdigest()
+    expected_hash = hashlib.sha256(original).hexdigest() #failu kontroliniu sumu apskaiciavimas
     success = make_response(200, original)
 
     if scenario == "FT-01":
@@ -126,11 +126,13 @@ def test_download_recovery(tmp_path, scenario):
         "TAIP" if actual_hash == expected_hash else "NE"
     )
 
+    #rezultatu tikrinimas
     assert result["complete"]
     assert result["successful"] == ["test"]
     assert session.get.call_count == 2
     assert "retry" in events
     assert actual_hash == expected_hash
+
     assert not (tmp_path / "test.zip.part").exists()
 
     if scenario == "FT-04":
@@ -140,5 +142,6 @@ def test_download_recovery(tmp_path, scenario):
 
         print("Pratesimo antraste:", range_header)
 
+        #atsisiuntimo pratesimo tikrinimas
         assert range_header == f"bytes={half}-"
         assert "resume" in events

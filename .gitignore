@@ -19,3 +19,47 @@ venv/
 
 temp_reprojected/
 logs/
+
+
+
+# Code quality reports
+cyclomatic*.txt
+cognitive*.txt
+maintainability*.txt
+structure*.txt
+halstead*.txt
+pylint_results*.txt
+ruff_results*.txt
+radon_results*.txt
+complexipy_results*.txt
+complexipy.json
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.json
+coverage.xml
+coverage_report*.txt
+pytest_results*.txt
+
+# Performance measurements
+benchmark_results*.txt
+performance_results*.txt
+benchmark_results*.csv
+performance_results*.csv
+.benchmarks/
+*.prof
+
+# Analysis tools cache
+.ruff_cache/
+.mypy_cache/
+
+# University assignments and measurements
+coverage_*.json
+kd2_p3.py
+
+# Old source versions
+cleanup_old.py
+raster_processing_old.py

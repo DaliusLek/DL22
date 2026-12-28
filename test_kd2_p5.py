@@ -56,8 +56,8 @@ def raster_data(tmp_path):
 
     return tmp_path
 
-
-def test_ndmi():
+#ndmi ir bsi testai
+def test_ndmi(): 
     bands = {
         "B08_10m": np.array([0.6]),
         "B11_20m": np.array([0.3])
@@ -82,7 +82,7 @@ def test_bsi():
     assert valid.all()
     assert np.allclose(result, [-1 / 6], atol=1e-6)
 
-
+# klaidu apdorojimo testas
 def test_unknown_index():
     with pytest.raises(ValueError):
         calculate_index("UNKNOWN", {})
@@ -96,7 +96,7 @@ def test_unknown_generation(tmp_path):
     with pytest.raises(ValueError):
         generate_indices(tmp_path, ["UNKNOWN"])
 
-
+# klaidu apdorojimo testas
 def test_missing_raster(tmp_path):
     with pytest.raises(FileNotFoundError):
         generate_indices(tmp_path, ["NDVI"])
@@ -106,7 +106,7 @@ def test_unknown_signature(tmp_path):
     with pytest.raises(ValueError):
         get_index_signature(tmp_path, "UNKNOWN")
 
-
+#klaidu apdorojimo testas
 def test_missing_signature(raster_data):
     path = (
         raster_data / "processed"
@@ -118,7 +118,7 @@ def test_missing_signature(raster_data):
     with pytest.raises(FileNotFoundError):
         get_index_signature(raster_data, "NDVI")
 
-
+#indeksu generavimo testas
 def test_generate_all_indices(raster_data):
     assert generate_indices(raster_data) is True
 
@@ -140,7 +140,7 @@ def test_generate_all_indices(raster_data):
 
         ds = None
 
-
+#pakartotinio naudojimo testas
 def test_cached_indices(raster_data):
     assert generate_indices(
         raster_data, ["NDVI"]
