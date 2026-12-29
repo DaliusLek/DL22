@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-
+from time import perf_counter
 import numpy as np
 from osgeo import gdal
 
@@ -149,6 +149,7 @@ def calculate_index(name, bands):
 
 
 def generate_indices(date_dir, selected_indices=None):
+    total_started = perf_counter()
     date_dir = Path(date_dir)
     processed_dir = date_dir / "processed"
     indices_dir = date_dir / "indices"
@@ -198,17 +199,36 @@ def generate_indices(date_dir, selected_indices=None):
 
     try:
         for name in sorted(required):
-            print(f"Sulygiuojama: {name}", flush=True)
+            alignment_started = perf_counter()
+
+            print(
+                f"[START] Sulygiuojama: {name}",
+                flush=True,
+            )
+
             datasets[name] = aligned_dataset(
                 paths[name], reference
+            )
+
+            print(
+                f"[OK] {name}: virtualus tinklelis paruoštas "
+                f"({perf_counter() - alignment_started:.2f} s)",
+                flush=True,
             )
 
         driver = gdal.GetDriverByName("GTiff")
 
         for index_name in selected_indices:
+            index_started = perf_counter()
+
             print(
-                f"Skaičiuojamas {index_name}...",
-                flush=True
+                f"[TASK] START {index_name}",
+                flush=True,
+            )
+
+            print(
+                f"[START] Skaičiuojamas {index_name}...",
+                flush=True,
             )
 
             output_path = indices_dir / f"{index_name}.tif"
@@ -233,6 +253,12 @@ def generate_indices(date_dir, selected_indices=None):
                         f"[SKIP] {index_name} jau sugeneruotas",
                         flush=True
                     )
+
+                    print(
+                        f"[TASK] DONE {index_name}",
+                        flush=True,
+                    )
+
                     continue
 
             if temp_path.exists():
@@ -266,6 +292,23 @@ def generate_indices(date_dir, selected_indices=None):
 
                 output_band = output.GetRasterBand(1)
                 output_band.SetNoDataValue(NODATA)
+
+                total_blocks = (
+                    (reference.RasterXSize + BLOCK_SIZE - 1)
+                    // BLOCK_SIZE
+                ) * (
+                    (reference.RasterYSize + BLOCK_SIZE - 1)
+                    // BLOCK_SIZE
+                )
+
+                completed_blocks = 0
+                next_progress = 10
+
+                print(
+                    f"[INFO] {index_name}: "
+                    f"pikselių blokų skaičius: {total_blocks}",
+                    flush=True,
+                )
 
                 for y in range(
                     0, reference.RasterYSize, BLOCK_SIZE
@@ -319,6 +362,23 @@ def generate_indices(date_dir, selected_indices=None):
                         output_band.WriteArray(
                             result, x, y
                         )
+                        completed_blocks += 1
+
+                        percent = int(
+                            completed_blocks * 100 / total_blocks
+                        )
+
+                        if percent >= next_progress:
+                            print(
+                                f"[PROGRESS] {index_name}: "
+                                f"{percent}% "
+                                f"({completed_blocks}/{total_blocks} blokų)",
+                                flush=True,
+                            )
+
+                            next_progress = (
+                                percent // 10 + 1
+                            ) * 10
 
                 output_band.FlushCache()
                 output.FlushCache()
@@ -335,15 +395,29 @@ def generate_indices(date_dir, selected_indices=None):
                 signature, encoding="utf-8"
             )
             os.replace(signature_temp, signature_path)
+            print(
+                f"[TASK] DONE {index_name}",
+                flush=True,
+            )
 
             print(
-                f"[OK] {output_path}",
-                flush=True
+                f"[OK] {index_name} sugeneruotas | "
+                f"Trukmė: {perf_counter() - index_started:.2f} s",
+                flush=True,
+            )
+
+            print(
+                f"[INFO] Išsaugota: {output_path}",
+                flush=True,
             )
 
     finally:
         datasets.clear()
         reference = None
 
-    print("Visi indeksai sugeneruoti.", flush=True)
+    print(
+        "[OK] Indeksų generavimo etapas baigtas | "
+        f"Trukmė: {perf_counter() - total_started:.2f} s",
+        flush=True,
+    )
     return True

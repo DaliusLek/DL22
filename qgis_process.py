@@ -73,7 +73,11 @@ def main():
         else "process"
     )
 
-    if action not in ("process", "validate"):
+    if action not in (
+        "process",
+        "validate",
+        "process_validate",
+    ):
         print(f"Nežinomas veiksmas: {action}")
         return 1
 
@@ -97,7 +101,9 @@ def main():
     qgs.initQgis()
 
     try:
-        if action == "process":
+
+        if action in ("process", "process_validate"):
+
             from processing.core.Processing import Processing
 
             Processing.initialize()
@@ -110,13 +116,29 @@ def main():
                 selected_indices=selected_indices,
             )
 
-        else:
-            from validation import validate_processed_rasters
+            if not success:
+                return 1
 
-            success = validate_processed_rasters(
-                date,
-                selected_rasters=selected_rasters,
-                selected_indices=selected_indices,
+            if action == "process":
+                return 0
+
+            print(
+                "[TASK] VALIDATION_START",
+                flush=True,
+            )
+
+        from validation import validate_processed_rasters
+
+        success = validate_processed_rasters(
+            date,
+            selected_rasters=selected_rasters,
+            selected_indices=selected_indices,
+        )
+
+        if success and action == "process_validate":
+            print(
+                "[TASK] VALIDATION_DONE",
+                flush=True,
             )
 
         return 0 if success else 1
@@ -126,6 +148,7 @@ def main():
 
         print(f"QGIS KLAIDA: {error}")
         traceback.print_exc()
+
         return 1
 
     finally:

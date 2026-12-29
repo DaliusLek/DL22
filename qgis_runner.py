@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 import logging
 from app_logging import log_exception
-
+import threading
 logger = logging.getLogger("DL.qgis")
 from metadata import set_validation_status
 
@@ -101,6 +101,7 @@ def _log_path(mode=None):
     filenames = {
         "processing": "qgis_processing.log",
         "validation": "qgis_validation.log",
+        "processing_validation": "qgis_processing_validation.log",
     }
 
     return LOGS_DIR / filenames.get(
@@ -123,7 +124,7 @@ def _write_log(
             f"Mode: {mode}",
             f"Date: {date}",
             f"QGIS Python: {QGIS_PYTHON}",
-            f"QGIS script: {command[1] if command else '(not started)'}",
+            f"QGIS script: {command[2] if command else '(not started)'}",
         ]
 
         if result is not None:
@@ -258,8 +259,29 @@ def _build_environment(
 
     return env
 
+def _read_process_output(stream, lines, callback, source):
+    try:
+        for raw_line in stream:
+            lines.append(raw_line)
 
-def _execute_qgis(date, mode, data_dir, territory_file, selected_rasters, selected_indices):
+            message = raw_line.rstrip()
+
+            if not message.strip():
+                continue
+
+            if callback is not None:
+                try:
+                    callback(
+                        f"[{source}] {message}"
+                    )
+                except Exception:
+                    log_exception(
+                        "QGIS pranešimo perdavimo klaida"
+                    )
+    finally:
+        stream.close()
+
+def _execute_qgis(date, mode, data_dir, territory_file, selected_rasters, selected_indices, log_callback=None):
     command = None
     try:
         if not initialize_qgis():
@@ -270,7 +292,20 @@ def _execute_qgis(date, mode, data_dir, territory_file, selected_rasters, select
             if not os.path.exists(path):
                 raise FileNotFoundError(f"{label} nerastas: {path}")
         script_path = get_qgis_script_path()
-        command = [QGIS_PYTHON, script_path, str(date), "validate" if mode == "validation" else "process"]
+        # command = [QGIS_PYTHON, script_path, str(date), "validate" if mode == "validation" else "process"]
+        action = {
+            "processing": "process",
+            "validation": "validate",
+            "processing_validation": "process_validate",
+        }[mode]
+
+        command = [
+            QGIS_PYTHON,
+            "-u",
+            script_path,
+            str(date),
+            action,
+        ]
         env = _build_environment(script_path, data_dir, territory_file, selected_rasters, selected_indices)
         kwargs = dict(env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                       encoding="utf-8", errors="replace")
@@ -279,10 +314,47 @@ def _execute_qgis(date, mode, data_dir, territory_file, selected_rasters, select
             mode,
             date,
         )
-        process = external_popen(command, **kwargs)
-        
-        stdout, stderr = process.communicate()
-        result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        stdout_lines = []
+        stderr_lines = []
+
+        with external_popen(command, **kwargs) as process:
+
+            stdout_thread = threading.Thread(
+                target=_read_process_output,
+                args=(
+                    process.stdout,
+                    stdout_lines,
+                    log_callback,
+                    "QGIS",
+                ),
+                name="QGIS-stdout",
+            )
+
+            stderr_thread = threading.Thread(
+                target=_read_process_output,
+                args=(
+                    process.stderr,
+                    stderr_lines,
+                    log_callback,
+                    "STDERR",
+                ),
+                name="QGIS-stderr",
+            )
+
+            stdout_thread.start()
+            stderr_thread.start()
+
+            return_code = process.wait()
+
+            stdout_thread.join()
+            stderr_thread.join()
+
+            result = subprocess.CompletedProcess(
+                command,
+                return_code,
+                "".join(stdout_lines),
+                "".join(stderr_lines),
+            )
         _write_log(mode, date, command=command, result=result)
         logger.log(
             logging.INFO
@@ -305,16 +377,123 @@ def _execute_qgis(date, mode, data_dir, territory_file, selected_rasters, select
         return False
 
 
-def run_qgis_processing(date, data_dir=None, territory_file=None, selected_rasters=None, selected_indices=None):
-    if not set_validation_status(date, False, data_dir=data_dir):
-        _write_log("processing", date, error="Nepavyko anuliuoti validavimo statuso.")
+# def run_qgis_processing(date, data_dir=None, territory_file=None, selected_rasters=None, selected_indices=None):
+#     if not set_validation_status(date, False, data_dir=data_dir):
+#         _write_log("processing", date, error="Nepavyko anuliuoti validavimo statuso.")
+#         return False
+#     return _execute_qgis(date, "processing", data_dir, territory_file, selected_rasters, selected_indices)
+
+
+# def run_qgis_validation(date, data_dir=None, territory_file=None, selected_rasters=None, selected_indices=None):
+#     success = _execute_qgis(date, "validation", data_dir, territory_file, selected_rasters, selected_indices)
+#     if success:
+#         return bool(set_validation_status(date, True, data_dir=data_dir))
+#     set_validation_status(date, False, data_dir=data_dir)
+#     return False
+
+def run_qgis_processing(
+    date,
+    data_dir=None,
+    territory_file=None,
+    selected_rasters=None,
+    selected_indices=None,
+    log_callback=None,
+):
+    if not set_validation_status(
+        date, False, data_dir=data_dir
+    ):
+        _write_log(
+            "processing",
+            date,
+            error="Nepavyko anuliuoti validavimo statuso.",
+        )
         return False
-    return _execute_qgis(date, "processing", data_dir, territory_file, selected_rasters, selected_indices)
+
+    return _execute_qgis(
+        date,
+        "processing",
+        data_dir,
+        territory_file,
+        selected_rasters,
+        selected_indices,
+        log_callback=log_callback,
+    )
 
 
-def run_qgis_validation(date, data_dir=None, territory_file=None, selected_rasters=None, selected_indices=None):
-    success = _execute_qgis(date, "validation", data_dir, territory_file, selected_rasters, selected_indices)
+def run_qgis_validation(
+    date,
+    data_dir=None,
+    territory_file=None,
+    selected_rasters=None,
+    selected_indices=None,
+    log_callback=None,
+):
+    success = _execute_qgis(
+        date,
+        "validation",
+        data_dir,
+        territory_file,
+        selected_rasters,
+        selected_indices,
+        log_callback=log_callback,
+    )
+
     if success:
-        return bool(set_validation_status(date, True, data_dir=data_dir))
-    set_validation_status(date, False, data_dir=data_dir)
+        return bool(
+            set_validation_status(
+                date, True, data_dir=data_dir
+            )
+        )
+
+    set_validation_status(
+        date, False, data_dir=data_dir
+    )
     return False
+
+def run_qgis_processing_and_validation(
+    date,
+    data_dir=None,
+    territory_file=None,
+    selected_rasters=None,
+    selected_indices=None,
+    log_callback=None,
+):
+
+    if not set_validation_status(
+        date,
+        False,
+        data_dir=data_dir,
+    ):
+        _write_log(
+            "processing_validation",
+            date,
+            error="Nepavyko anuliuoti validavimo statuso.",
+        )
+
+        return False
+
+    success = _execute_qgis(
+        date,
+        "processing_validation",
+        data_dir,
+        territory_file,
+        selected_rasters,
+        selected_indices,
+        log_callback=log_callback,
+    )
+
+    if not success:
+        return False
+
+    if not set_validation_status(
+        date,
+        True,
+        data_dir=data_dir,
+    ):
+        logger.error(
+            "Nepavyko išsaugoti validavimo statuso."
+        )
+
+        return False
+
+    return True

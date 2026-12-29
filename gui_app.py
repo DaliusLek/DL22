@@ -19,7 +19,7 @@ from pathlib import Path
 import logging
 from app_logging import log_exception
 from processing_options import ProcessingOptionsWidget
-
+from shiboken6 import isValid
 from PySide6.QtCore import (
     QObject, QThread, Signal, Slot, QFile, QUrl,
     QDate, QSignalBlocker, Qt, QSize, QEvent,
@@ -110,36 +110,289 @@ def call_search(settings, progress_callback, cancel_event=None):
     return run_search(**kwargs)
 
 
+class LoginWorker(QThread):
+
+    authenticated = Signal()
+    authentication_failed = Signal(str)
+
+    def __init__(self, username, password, parent=None):
+        super().__init__(parent)
+
+        self.username = username
+        self.password = password
+
+    def run(self):
+        try:
+            from auth import get_download_token
+
+            get_download_token(
+                username=self.username,
+                password=self.password,
+                force_refresh=True,
+            )
+
+            self.authenticated.emit()
+
+        except Exception as exc:
+
+            self.authentication_failed.emit(
+                str(exc)
+            )
+
+        finally:
+            self.password = None
+
+
 class LoginDialog(QDialog):
+
     def __init__(self, parent=None):
         super().__init__(parent)
+
         self.setWindowTitle("Copernicus prisijungimas")
-        self.setMinimumWidth(400)
+        self.setMinimumWidth(420)
+
+        self.login_worker = None
+        self.login_successful = False
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
 
         self.username = QLineEdit()
         self.username.setPlaceholderText("El. paštas")
+
         self.password = QLineEdit()
         self.password.setPlaceholderText("Slaptažodis")
-        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+
+        self.password.setEchoMode(
+            QLineEdit.EchoMode.Password
+        )
 
         form.addRow("El. paštas:", self.username)
         form.addRow("Slaptažodis:", self.password)
+
         layout.addLayout(form)
+
+        self.show_password = QCheckBox(
+            "Rodyti slaptažodį"
+        )
+
+        self.show_password.toggled.connect(
+            self.toggle_password
+        )
+
+        layout.addWidget(self.show_password)
+
+        self.status_label = QLabel(
+            "Įveskite Copernicus paskyros duomenis."
+        )
+
+        self.status_label.setWordWrap(True)
+        self.status_label.setTextFormat(
+            Qt.TextFormat.PlainText
+        )
+
+        layout.addWidget(self.status_label)
+
+        self.login_progress = QProgressBar()
+        self.login_progress.setRange(0, 0)
+        self.login_progress.setTextVisible(False)
+        self.login_progress.hide()
+
+        layout.addWidget(self.login_progress)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
             | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(self.accept)
+
+        self.login_button = buttons.button(
+            QDialogButtonBox.StandardButton.Ok
+        )
+
+        self.cancel_button = buttons.button(
+            QDialogButtonBox.StandardButton.Cancel
+        )
+
+        self.login_button.setText("Prisijungti")
+        self.cancel_button.setText("Atšaukti")
+
+        self.login_button.setAutoDefault(False)
+        self.login_button.setDefault(False)
+        self.cancel_button.setAutoDefault(False)
+
+        self.login_button.clicked.connect(
+            self.start_login
+        )
+
         buttons.rejected.connect(self.reject)
+
         layout.addWidget(buttons)
 
-    def credentials(self):
-        return self.username.text().strip(), self.password.text()
+        self.username.returnPressed.connect(
+            self.password.setFocus
+        )
 
+        self.password.returnPressed.connect(
+            self.start_login
+        )
+
+        self.username.textChanged.connect(
+            self.update_login_button
+        )
+
+        self.password.textChanged.connect(
+            self.update_login_button
+        )
+
+        self.update_login_button()
+        self.username.setFocus()
+
+    def toggle_password(self, checked):
+
+        self.password.setEchoMode(
+            QLineEdit.EchoMode.Normal
+            if checked
+            else QLineEdit.EchoMode.Password
+        )
+
+    def update_login_button(self):
+
+        self.login_button.setEnabled(
+            self.login_worker is None
+            and bool(self.username.text().strip())
+            and bool(self.password.text().strip())
+        )
+
+    def set_busy(self, busy):
+
+        self.username.setEnabled(not busy)
+        self.password.setEnabled(not busy)
+        self.show_password.setEnabled(not busy)
+        self.cancel_button.setEnabled(not busy)
+
+        self.login_progress.setVisible(busy)
+
+        self.login_button.setText(
+            "Jungiamasi..."
+            if busy
+            else "Prisijungti"
+        )
+
+        self.update_login_button()
+
+    def start_login(self):
+
+        if self.login_worker is not None:
+            return
+
+        username = self.username.text().strip()
+        password = self.password.text()
+
+        if not username or not password.strip():
+
+            self.status_label.setStyleSheet(
+                "color: #dc2626;"
+            )
+
+            self.status_label.setText(
+                "Įveskite el. paštą ir slaptažodį."
+            )
+
+            return
+
+        self.login_successful = False
+
+        self.status_label.setStyleSheet(
+            "color: #64748b;"
+        )
+
+        self.status_label.setText(
+            "Tikrinami prisijungimo duomenys..."
+        )
+
+        self.login_worker = LoginWorker(
+            username,
+            password,
+            self,
+        )
+
+        self.login_worker.authenticated.connect(
+            self.on_login_success
+        )
+
+        self.login_worker.authentication_failed.connect(
+            self.on_login_failed
+        )
+
+        self.login_worker.finished.connect(
+            self.on_login_finished
+        )
+
+        self.set_busy(True)
+
+        self.login_worker.start()
+
+    @Slot()
+    def on_login_success(self):
+
+        self.login_successful = True
+
+        self.status_label.setStyleSheet(
+            "color: #16a34a;"
+        )
+
+        self.status_label.setText(
+            "Prisijungta sėkmingai."
+        )
+
+    @Slot(str)
+    def on_login_failed(self, message):
+
+        self.login_successful = False
+
+        self.status_label.setStyleSheet(
+            "color: #dc2626;"
+        )
+
+        self.status_label.setText(message)
+
+    @Slot()
+    def on_login_finished(self):
+
+        worker = self.login_worker
+        self.login_worker = None
+
+        if worker is not None:
+            worker.deleteLater()
+
+        self.set_busy(False)
+
+        if self.login_successful:
+
+            self.password.clear()
+            self.accept()
+
+        else:
+
+            self.password.setFocus()
+            self.password.selectAll()
+
+    def reject(self):
+
+        if self.login_worker is not None:
+            return
+
+        self.password.clear()
+
+        super().reject()
+
+    def closeEvent(self, event):
+
+        if self.login_worker is not None:
+            event.ignore()
+            return
+
+        super().closeEvent(event)
 
 class DownloadProgressDialog(QDialog):
     stop_requested = Signal()
@@ -153,6 +406,9 @@ class DownloadProgressDialog(QDialog):
         self.status_label = QLabel("Ruošiamasi atsisiuntimui…")
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
+
+        self._product_progress = {}
+        self._active_products = set()
 
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
@@ -176,77 +432,120 @@ class DownloadProgressDialog(QDialog):
         self.close_button.clicked.connect(self.accept)
         layout.addWidget(self.close_button)
 
+    def update_overall_progress(self, total):
+        if total <= 0:
+            return
+
+        overall = sum(
+            self._product_progress.values()
+        ) / total
+
+        self.progress.setValue(
+            max(0, min(100, int(overall)))
+        )
+
     @Slot(str, object)
     def add_event(self, message, details):
         event = details.get("event", "")
+
+        index = details.get("index", 0)
+        total = details.get("total", 0)
+        product = details.get("product", "")
+
         if event != "progress":
             logger.info("Atsisiuntimo etapas: %s", event)
 
         if event == "progress":
-            index = details.get("index", 0)
-            total = details.get("total", 0)
-            product = details.get("product", "")
             percent = details.get("percent")
             downloaded = details.get("downloaded", 0)
             total_bytes = details.get("total_bytes", 0)
 
-            downloaded_mb = downloaded / (1024 * 1024)
-            total_mb = total_bytes / (1024 * 1024)
+            downloaded_mb = downloaded / 1024**2
+            total_mb = total_bytes / 1024**2
 
             self.status_label.setText(
+                f"Aktyvūs produktai: "
+                f"{len(self._active_products)}\n"
                 f"Siunčiama [{index}/{total}]: {product}\n"
                 f"{downloaded_mb:.1f} MB"
-                + (f" / {total_mb:.1f} MB" if total_bytes else "")
+                + (
+                    f" / {total_mb:.1f} MB"
+                    if total_bytes else ""
+                )
             )
 
             if percent is not None and total:
-                overall = ((index - 1) + percent / 100) / total * 100
-                self.progress.setValue(int(overall))
+                self._product_progress[index] = percent
+                self.update_overall_progress(total)
 
             return
 
         self.log.appendPlainText(message)
 
-        if event == "product_start":
+        if event == "start":
+            self._product_progress.clear()
+            self._active_products.clear()
+            self.progress.setValue(0)
+            self.status_label.setText(message)
+
+        elif event == "product_start":
+            self._active_products.add(index)
+            self._product_progress[index] = 0
+
             self.status_label.setText(
-                f"Pradedama [{details.get('index')}/{details.get('total')}]: "
-                f"{details.get('product', '')}"
+                f"Aktyvūs produktai: "
+                f"{len(self._active_products)}\n"
+                f"Pradedamas [{index}/{total}]: {product}"
             )
 
         elif event == "product_complete":
-            index = details.get("index", 0)
-            total = details.get("total", 0)
+            self._active_products.discard(index)
+            self._product_progress[index] = 100
 
-            if total:
-                self.progress.setValue(int(index / total * 100))
+            self.update_overall_progress(total)
 
             self.status_label.setText(
-                f"Baigta [{index}/{total}]: {details.get('product', '')}"
+                f"Baigta [{index}/{total}]: {product}\n"
+                f"Aktyvūs produktai: "
+                f"{len(self._active_products)}"
             )
 
         elif event == "skipped":
+            self._product_progress[index] = 100
+            self.update_overall_progress(total)
             self.status_label.setText(message)
 
-        elif event in ("auth", "prepare", "start"):
+        elif event == "restart":
+            self._product_progress[index] = 0
+            self.update_overall_progress(total)
+
+        elif event in ("auth", "prepare"):
             self.status_label.setText(message)
 
         elif event == "product_failed":
+            self._active_products.discard(index)
+            self._product_progress[index] = 0
+            self.update_overall_progress(total)
             self.status_label.setText(message)
 
         elif event == "complete":
             summary = details.get("summary", {})
+
+            self._active_products.clear()
 
             if summary.get("complete"):
                 self.progress.setValue(100)
 
             self.status_label.setText(
                 f"Atsisiuntimas baigtas. "
-                f"Nepavyko: {len(summary.get('failed', []))}"
+                f"Nepavyko: "
+                f"{len(summary.get('failed', []))}"
             )
 
             self.stop_button.setEnabled(False)
 
         elif event == "cancelled":
+            self._active_products.clear()
 
             self.status_label.setText(
                 "Atsisiuntimas sustabdytas."
@@ -531,6 +830,93 @@ class ProcessingWorker(QObject):
         self.cleanup_temp = cleanup_temp
         self.selected_rasters = list(selected_rasters)
         self.selected_indices = list(selected_indices)
+        self.total_tasks = 0
+        self.completed_tasks = set()
+
+    def handle_qgis_log(self, message):
+
+        prefix = "[QGIS] [TASK] "
+
+        if not message.startswith(prefix):
+            self.log.emit(message)
+            return
+
+        payload = message[len(prefix):]
+        command, _, value = payload.partition(" ")
+
+        if command == "TOTAL":
+            try:
+                self.total_tasks = max(0, int(value))
+            except ValueError:
+                return
+
+            self.completed_tasks.clear()
+
+            self.progress.emit(
+                15,
+                "QGIS apdorojimas",
+                f"Užduočių: {self.total_tasks}",
+            )
+
+        elif command == "START":
+
+            self.progress.emit(
+                self.calculate_task_progress(),
+                "QGIS apdorojimas",
+                f"Apdorojama: {value}",
+            )
+
+        elif command == "DONE":
+
+            self.completed_tasks.add(value)
+
+            self.progress.emit(
+                self.calculate_task_progress(),
+                "QGIS apdorojimas",
+                f"Atlikta: {value} | "
+                f"{len(self.completed_tasks)}/{self.total_tasks}",
+            )
+
+        elif command == "VALIDATION_START":
+
+            self.log.emit(
+                "[OK] QGIS apdorojimas baigtas"
+            )
+
+            self.progress.emit(
+                85,
+                "Validavimas",
+                "Tikrinami sugeneruoti rastrai",
+            )
+
+            self.log.emit(
+                "[START] Paleidžiamas validavimas"
+            )
+
+        elif command == "VALIDATION_DONE":
+
+            self.log.emit(
+                "[OK] Validavimas baigtas"
+            )
+
+            self.progress.emit(
+                90,
+                "Validavimas",
+                "Rezultatai patikrinti",
+            )
+
+
+    def calculate_task_progress(self):
+
+        if self.total_tasks <= 0:
+            return 15
+
+        fraction = min(
+            1.0,
+            len(self.completed_tasks) / self.total_tasks
+        )
+
+        return 15 + int(fraction * 70)
 
     @Slot()
     def run(self):
@@ -574,7 +960,8 @@ class ProcessingWorker(QObject):
 
             extraction = extract_products(
                 date_text,
-                dataset_dir=dataset_dir
+                dataset_dir=dataset_dir,
+                log_callback=self.log.emit,
             )
 
             self.log.emit(
@@ -587,26 +974,21 @@ class ProcessingWorker(QObject):
                 15, "QGIS apdorojimas",
                 "Apdorojami ir apkarpomi rastrai"
             )
-            self.log.emit("[START] Paleidžiamas QGIS apdorojimas")
-
-            process_fn = getattr(
-                qgis_runner, "run_qgis_processing", None
+            self.log.emit(
+                "[START] Paleidžiamas QGIS apdorojimas "
+                "ir validavimas"
             )
 
-            if not callable(process_fn):
-                raise RuntimeError(
-                    "Nerasta run_qgis_processing funkcija."
-                )
-
-            process_result = process_fn(
+            success = qgis_runner.run_qgis_processing_and_validation(
                 date_text,
                 data_dir=self.data_dir,
                 territory_file=self.territory_file,
                 selected_rasters=self.selected_rasters,
-                selected_indices=self.selected_indices
+                selected_indices=self.selected_indices,
+                log_callback=self.handle_qgis_log,
             )
 
-            if process_result is False:
+            if not success:
                 log_path = LOGS_DIR / "qgis_last_run.log"
 
                 if log_path.exists():
@@ -616,49 +998,47 @@ class ProcessingWorker(QObject):
                     )
 
                     raise RuntimeError(
-                        f"QGIS apdorojimas nepavyko.\n\n{details}"
+                        f"QGIS apdorojimas arba validacija "
+                        f"nepavyko.\n\n{details}"
                     )
 
                 raise RuntimeError(
-                    "QGIS apdorojimas nepavyko. "
+                    "QGIS apdorojimas arba validacija nepavyko. "
                     "Diagnostikos failas nerastas."
                 )
 
-            self.log.emit("[OK] QGIS apdorojimas baigtas")
+            # self.progress.emit(
+            #     85, "Validavimas",
+            #     "Tikrinami sugeneruoti rastrai"
+            # )
+            # self.log.emit("[START] Paleidžiamas validavimas")
+
+            # validate_fn = getattr(
+            #     qgis_runner, "run_qgis_validation", None
+            # )
+
+            # if not callable(validate_fn):
+            #     raise RuntimeError(
+            #         "Nerasta run_qgis_validation funkcija."
+            #     )
+
+            # validation_result = validate_fn(
+            #     date_text,
+            #     data_dir=self.data_dir,
+            #     territory_file=self.territory_file,
+            #     selected_rasters=self.selected_rasters,
+            #     selected_indices=self.selected_indices,
+            #     log_callback=self.log.emit,
+            # )
+
+            # if validation_result is not True:
+            #     raise RuntimeError("Rastrų validavimas nepavyko.")
+
+            # self.log.emit("[OK] Validavimas baigtas")
 
             self.progress.emit(
-                90, "Validavimas",  
-                "Tikrinami sugeneruoti rastrai"
-            )
-            self.log.emit("[START] Paleidžiamas validavimas")
-
-            validate_fn = getattr(
-                qgis_runner, "run_qgis_validation", None
-            )
-
-            if not callable(validate_fn):
-                raise RuntimeError(
-                    "Nerasta run_qgis_validation funkcija."
-                )
-
-            validation_result = validate_fn(
-                date_text,
-                data_dir=self.data_dir,
-                territory_file=self.territory_file,
-                selected_rasters=self.selected_rasters,
-                selected_indices=self.selected_indices
-            )
-
-            if validation_result is not True:
-                raise RuntimeError("Rastrų validavimas nepavyko.")
-
-            self.log.emit("[OK] Validavimas baigtas")
-
-
-
-            self.progress.emit(
-                100, "Baigta",
-                "Visi apdorojimo etapai užbaigti"
+                95, "Užbaigimas",
+                "Apdorojimas ir validacija baigti"
             )
 
             self.succeeded.emit({
@@ -698,13 +1078,18 @@ class SatelliteBanner(QObject):
         self.update_background()
 
     def eventFilter(self, watched, event):
+        if not isValid(self) or not isValid(watched):
+            return False
+
         if (
             watched is self.frame
             and event.type() == QEvent.Type.Resize
+            and isValid(self.frame)
+            and isValid(self.background)
         ):
             self.update_background()
 
-        return super().eventFilter(watched, event)
+        return False
 
     def update_background(self):
         width = self.frame.width()
@@ -1428,6 +1813,11 @@ class MainWindowController(QObject):
         self.processing_menu.popup(position)
 
     def eventFilter(self, watched, event):
+        if not isValid(self) or not isValid(watched):
+            return False
+
+        if not isValid(self.window):
+            return False
         if (
             watched is self.window
             and event.type() == QEvent.Type.Close
@@ -1452,10 +1842,10 @@ class MainWindowController(QObject):
                 return True
             
         if (
-            # watched is self.data_table.viewport()
-            getattr(self, "data_table", None) is not None
+            event.type() == QEvent.Type.Leave
+            and getattr(self, "data_table", None) is not None
+            and isValid(self.data_table)
             and watched is self.data_table.viewport()
-            and event.type() == QEvent.Type.Leave
         ):
             self.hovered_data_row = -1
 
@@ -1466,7 +1856,8 @@ class MainWindowController(QObject):
                     if item:
                         item.setBackground(QColor("transparent"))
 
-        return super().eventFilter(watched, event)
+        # return super().eventFilter(watched, event)
+        return False
 
 
     def __init__(self, window):
@@ -1487,6 +1878,7 @@ class MainWindowController(QObject):
         self.search_thread = self.search_worker = None
         self.last_search = None
         self.results = []
+        self.search_live_results = {}
         self.search_stop_requested = False
         self._settings = self.load_settings()
         self.territory_name = self._settings.get(
@@ -1603,6 +1995,28 @@ class MainWindowController(QObject):
             raise RuntimeError("Nerasti būtini GUI elementai. Patikrink .ui failo objectName reikšmes.")
 
         self.setup_defaults_and_settings()
+        if self.spin_min_coverage:
+            self.spin_min_coverage.valueChanged.connect(
+                self.apply_search_filters
+            )
+
+        if self.spin_max_cloud:
+            self.spin_max_cloud.valueChanged.connect(
+                self.apply_search_filters
+            )
+
+        self.date_start.dateChanged.connect(
+            self.invalidate_search_cache
+        )
+
+        self.date_end.dateChanged.connect(
+            self.invalidate_search_cache
+        )
+
+        if self.edit_territory:
+            self.edit_territory.textChanged.connect(
+                self.invalidate_search_cache
+            )
         icon_dir = BASE_DIR / "assets" / "icons"
 
         nav_icons = [
@@ -1656,7 +2070,6 @@ class MainWindowController(QObject):
             banner_path
         )
 
-
         self.setup_data_page_style()
         self.setup_settings_page_style()
         self.setup_api_settings()
@@ -1674,9 +2087,44 @@ class MainWindowController(QObject):
         self.processing_logs.setReadOnly(True)
         self.processing_logs.document().setMaximumBlockCount(2000)
         self.processing_logs.hide()
+        self.processing_log_history = []
 
         self.btn_processing_logs.clicked.connect(
             self.toggle_processing_logs
+        )
+
+        self.btn_save_processing_logs = QPushButton(
+            "Išsaugoti žurnalą"
+        )
+
+        self.btn_save_processing_logs.setEnabled(False)
+
+        self.btn_save_processing_logs.clicked.connect(
+            self.save_processing_logs
+        )
+
+        logs_button_parent = (
+            self.btn_processing_logs.parentWidget()
+        )
+
+        logs_button_layout = logs_button_parent.layout()
+
+        if logs_button_layout is not None:
+            logs_button_layout.addWidget(
+                self.btn_save_processing_logs
+            )
+        else:
+            self.btn_save_processing_logs.setParent(
+                self.processing_logs
+            )
+            self.btn_save_processing_logs.hide()
+
+        self.processing_logs.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+
+        self.processing_logs.customContextMenuRequested.connect(
+            self.show_processing_logs_menu
         )
 
         self.data_table.itemSelectionChanged.connect(
@@ -1692,9 +2140,6 @@ class MainWindowController(QObject):
             self.btn_open_dataset.clicked.connect(
                 self.open_selected_dataset_folder
             )
-
-
-
 
         for button, filename in nav_icons:
             icon_path = icon_dir / filename
@@ -1737,46 +2182,6 @@ class MainWindowController(QObject):
             for widget in self.window.findChildren(widget_type):
                 widget.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setup_data_table_hover()
-
-    # def confirm_stop_download(self):
-    #     if not getattr(self, "download_control", None):
-    #         return
-
-    #     dialog = QMessageBox(self.window)
-    #     dialog.setWindowTitle("Sustabdyti atsisiuntimą?")
-    #     dialog.setText("Ką norėtum daryti su atsisiųstais failais?")
-    #     dialog.setIcon(QMessageBox.Icon.Question)
-
-    #     continue_button = dialog.addButton(
-    #         "Tęsti atsisiuntimą",
-    #         QMessageBox.ButtonRole.RejectRole,
-    #     )
-    #     keep_button = dialog.addButton(
-    #         "Sustabdyti ir palikti failus",
-    #         QMessageBox.ButtonRole.AcceptRole,
-    #     )
-    #     delete_button = dialog.addButton(
-    #         "Sustabdyti ir ištrinti atsisiųstus failus",
-    #         QMessageBox.ButtonRole.DestructiveRole,
-    #     )
-
-    #     dialog.exec()
-    #     clicked = dialog.clickedButton()
-
-    #     if clicked == continue_button:
-    #         return
-
-    #     if clicked == keep_button:
-    #         self.download_control.request_cancel(delete_downloaded=False)
-    #         self.download_dialog.status_label.setText(
-    #             "Stabdomas atsisiuntimas…"
-    #         )
-
-    #     elif clicked == delete_button:
-    #         self.download_control.request_cancel(delete_downloaded=True)
-    #         self.download_dialog.status_label.setText(
-    #             "Stabdomas atsisiuntimas ir šalinami nauji failai…"
-    #         )
 
     def confirm_stop_download(self, job):
 
@@ -1939,6 +2344,20 @@ class MainWindowController(QObject):
         if status:
             status.showMessage(message)
 
+    def set_search_context_locked(self, locked):
+
+        widgets = (
+            self.date_start,
+            self.date_end,
+            self.edit_territory,
+            self.btn_browse_territory,
+            self.btn_clear_territory,
+        )
+
+        for widget in widgets:
+            if widget is not None:
+                widget.setEnabled(not locked)
+
     def start_search(self):
         if self.search_thread and self.search_thread.isRunning():
             return
@@ -1986,9 +2405,15 @@ class MainWindowController(QObject):
             QMessageBox.warning(self.window, "Teritorijos failas", "Pasirinktas teritorijos failas neegzistuoja. Patikrink kelią nustatymuose.")
             self.show_settings_page(highlight="territory")
             return
+        # self.save_settings()
+        # self.search_stop_requested = False
         self.save_settings()
+        self.active_search_context = (
+            self.search_context_key()
+        )
         self.search_stop_requested = False
         self.results = []
+        self.search_live_results.clear()
         self.search_territory_name = (
             self.territory_name or "Lietuva"
         )
@@ -2013,10 +2438,13 @@ class MainWindowController(QObject):
         self.search_worker.finished.connect(self.search_thread.quit)
         self.search_thread.finished.connect(self.search_worker.deleteLater)
         self.search_thread.finished.connect(self.on_search_finished)
+        self.set_search_context_locked(True)
         self.search_thread.start()
 
     @Slot(str, object)
     def on_search_progress(self, event, details):
+        if event == "result_found":
+            return
         if event != "search_page":
             logger.info("Paieškos etapas: %s", event)
         messages = {
@@ -2044,13 +2472,13 @@ class MainWindowController(QObject):
                 f"Copernicus paieška: puslapis {page} | "
                 f"Rasta produktų: {count}"
             )
-        if event == "result_found":
-            item = details.get("result")
-            if isinstance(item, dict):
-                self.results = [r for r in self.results if r.get("date") != item.get("date")]
-                self.results.append(item)
-                self.populate_search_table()
-                self.set_status(f"Patikrinta tinkamų datų: {len(self.results)}")
+        # if event == "result_found":
+        #     item = details.get("result")
+        #     if isinstance(item, dict):
+        #         self.results = [r for r in self.results if r.get("date") != item.get("date")]
+        #         self.results.append(item)
+        #         self.populate_search_table()
+        #         self.set_status(f"Patikrinta tinkamų datų: {len(self.results)}")
         if event == "searching_products":
             self.progress.setRange(0, 0)
 
@@ -2066,26 +2494,182 @@ class MainWindowController(QObject):
             self.lbl_search_date.setText(f"Tikrinama data: {details.get('date', '—')} ({index}/{total})")
             self.progress.setValue(min(95, 30 + int(65 * index / total)))
         elif event == "clouds_calculated":
-            self.lbl_search_date.setText(f"Tikrinama data: {details.get('date', '—')} · debesuotumas {details.get('cloud', 0):.1f}%")
+            self.lbl_search_date.setText(
+                f"Tikrinama data: "
+                f"{details.get('date', '—')} · "
+                f"debesuotumas {details.get('cloud', 0):.1f}%"
+            )
+
+            item = details.get("result")
+
+            if isinstance(item, dict) and item.get("date"):
+                self.search_live_results[item["date"]] = item
+
+                self.apply_search_filters()
+
+    def search_context_key(self):
+
+        settings = self.current_settings()
+
+        return (
+            settings["start_date"],
+            settings["end_date"],
+            str(settings.get("territory_file") or "").strip()
+        )
+
+    def invalidate_search_cache(self, *_):
+
+        if self.search_thread is not None:
+            return
+
+        if (
+            self.last_search is None
+            and not self.results
+            and not self.search_live_results
+        ):
+            return
+
+        self.last_search = None
+        self.results = []
+        self.search_live_results.clear()
+
+        self.populate_search_table()
+
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+
+        self.lbl_product_count.setText(
+            "Rasta produktų: —"
+        )
+
+        self.lbl_search_date.setText(
+            "Tikrinama data: —"
+        )
+
+        self.set_status(
+            "Pakeisti paieškos parametrai. "
+            "Atlikite naują paiešką."
+        )
+
+    def apply_search_filters(self, *_):
+
+        if (
+            self.last_search is None
+            and self.search_thread is None
+        ):
+            return
+
+        min_cov = (
+            self.spin_min_coverage.value()
+            if self.spin_min_coverage else 0
+        )
+
+        max_cloud = (
+            self.spin_max_cloud.value()
+            if self.spin_max_cloud else 100
+        )
+
+        # Vykstant paieškai naudojamos jau patikrintos datos.
+        if self.last_search is None:
+            raw_results = list(
+                self.search_live_results.values()
+            )
+
+        # Pasibaigus paieškai naudojami galutiniai rezultatai.
+        else:
+            raw_results = self.last_search.get(
+                "all_results", []
+            )
+
+        self.results = [
+            item for item in raw_results
+            if float(item["coverage"]) >= min_cov
+            and float(item["cloud"]) <= max_cloud
+        ]
+
+        self.populate_search_table()
+
+        status = (
+            f"Rodoma datų: {len(self.results)} "
+            f"iš {len(raw_results)}. "
+            f"Padengimas ≥ {min_cov} %, "
+            f"debesuotumas ≤ {max_cloud} %."
+        )
+
+        if self.last_search is None:
+            status += " Paieška vyksta."
+
+        else:
+            if self.last_search.get("cancelled"):
+                status += " Paieška sustabdyta."
+
+            failed_count = len(
+                self.last_search.get("failed_dates", [])
+            )
+
+            if failed_count:
+                status += (
+                    f" Nepatikrinta datų: {failed_count}."
+                )
+
+        self.set_status(status)
+
+    # @Slot(object)
+    # def on_search_success(self, result):
+    #     self.last_search = result
+    #     min_cov = self.spin_min_coverage.value() if self.spin_min_coverage else 0
+    #     max_cloud = self.spin_max_cloud.value() if self.spin_max_cloud else 100
+    #     raw_results = list(result.get("results", []) or [])
+    #     self.results = [r for r in raw_results
+    #                     if float(r.get("coverage", 0) or 0) >= min_cov
+    #                     and float(r.get("cloud", 0) or 0) <= max_cloud]
+    #     self.populate_search_table()
+    #     self.progress.setValue(100)
+    #     cancelled = bool(result.get("cancelled"))
+    #     if cancelled:
+    #         self.set_status(f"Paieška sustabdyta. Išsaugota tinkamų datų: {len(self.results)}.")
+    #     else:
+    #         if not self.results:
+    #             QMessageBox.information(self.window, "Paieška baigta", "Pagal pasirinktą laikotarpį ir filtrus tinkamų datų nerasta.")
+    #         self.set_status(f"Paieška baigta. Tinkamų datų: {len(self.results)} iš {len(raw_results)}.")
+
 
     @Slot(object)
     def on_search_success(self, result):
+
+        if (
+            self.search_context_key()
+            != self.active_search_context
+        ):
+            self.last_search = None
+            self.results = []
+
+            self.populate_search_table()
+
+            self.progress.setRange(0, 100)
+            self.progress.setValue(0)
+
+            self.lbl_product_count.setText(
+                "Rasta produktų: —"
+            )
+
+            self.lbl_search_date.setText(
+                "Tikrinama data: —"
+            )
+
+            self.set_status(
+                "Paieškos metu pakeisti parametrai. "
+                "Atlikite naują paiešką."
+            )
+
+            return
+
         self.last_search = result
-        min_cov = self.spin_min_coverage.value() if self.spin_min_coverage else 0
-        max_cloud = self.spin_max_cloud.value() if self.spin_max_cloud else 100
-        raw_results = list(result.get("results", []) or [])
-        self.results = [r for r in raw_results
-                        if float(r.get("coverage", 0) or 0) >= min_cov
-                        and float(r.get("cloud", 0) or 0) <= max_cloud]
-        self.populate_search_table()
-        self.progress.setValue(100)
-        cancelled = bool(result.get("cancelled"))
-        if cancelled:
-            self.set_status(f"Paieška sustabdyta. Išsaugota tinkamų datų: {len(self.results)}.")
-        else:
-            if not self.results:
-                QMessageBox.information(self.window, "Paieška baigta", "Pagal pasirinktą laikotarpį ir filtrus tinkamų datų nerasta.")
-            self.set_status(f"Paieška baigta. Tinkamų datų: {len(self.results)} iš {len(raw_results)}.")
+
+        self.apply_search_filters()
+
+        if not result.get("cancelled"):
+            self.progress.setValue(100)
 
     @Slot(str)
     def on_worker_error(self, message):
@@ -2101,14 +2685,36 @@ class MainWindowController(QObject):
         self.btn_stop_search.setEnabled(False)
         self.set_status("Stabdoma paieška... Laukiama vykdomos užklausos pabaigos.")
 
+    # @Slot()
+    # def on_search_finished(self):
+    #     if self.search_thread:
+    #         self.search_thread.deleteLater()
+    #     self.search_thread = None
+    #     self.search_worker = None
+    #     self.btn_stop_search.hide()
+    #     self.btn_search.setEnabled(self.date_start.date() <= self.date_end.date())
+
     @Slot()
     def on_search_finished(self):
+
         if self.search_thread:
             self.search_thread.deleteLater()
+
         self.search_thread = None
         self.search_worker = None
+        self.set_search_context_locked(False)
+
         self.btn_stop_search.hide()
-        self.btn_search.setEnabled(self.date_start.date() <= self.date_end.date())
+
+        self.btn_search.setEnabled(
+            self.date_start.date() <= self.date_end.date()
+        )
+
+        if (
+            self.search_context_key()
+            != self.active_search_context
+        ):
+            self.invalidate_search_cache()
 
     def populate_search_table(self, *_):
         table = self.search_table
@@ -2222,6 +2828,30 @@ class MainWindowController(QObject):
         return True
 
     def download_selected(self):
+
+        if self.search_thread is not None:
+            QMessageBox.information(
+                self.window,
+                "Atsisiuntimas",
+                "Palaukite, kol bus baigta paieška."
+            )
+            return
+
+        if (
+            self.last_search is not None
+            and self.search_context_key()
+            != self.active_search_context
+        ):
+            self.invalidate_search_cache()
+
+            QMessageBox.warning(
+                self.window,
+                "Atsisiuntimas",
+                "Paieškos parametrai pasikeitė. "
+                "Atlikite naują paiešką."
+            )
+            return
+
         if not self.last_search or not self.results:
             QMessageBox.information(self.window, "Atsisiuntimas", "Pirmiausia atlik paiešką ir pasirink rezultatų lentelės eilutę.")
             return
@@ -2243,40 +2873,29 @@ class MainWindowController(QObject):
             QMessageBox.StandardButton.Yes)
         if answer != QMessageBox.StandardButton.Yes:
             return
-        
-        # login = LoginDialog(self.window)
-
-        # if login.exec() != QDialog.DialogCode.Accepted:
-        #     return
-
-        # username, password = login.credentials()
-
-        # if not username or not password:
-        #     QMessageBox.warning(
-        #         self.window,
-        #         "Prisijungimas",
-        #         "Įvesk el. paštą ir slaptažodį.",
-        #     )
-        #     return
-
 
         username = None
         password = None
 
         if not is_logged_in():
+
             login = LoginDialog(self.window)
 
-            if login.exec() != QDialog.DialogCode.Accepted:
+            login_result = login.exec()
+
+            login.deleteLater()
+
+            if login_result != QDialog.DialogCode.Accepted:
                 return
 
-            username, password = login.credentials()
+            if not is_logged_in():
 
-            if not username or not password:
                 QMessageBox.warning(
                     self.window,
                     "Prisijungimas",
-                    "Įvesk Copernicus el. paštą ir slaptažodį."
+                    "Nepavyko sukurti Copernicus sesijos."
                 )
+
                 return
 
 
@@ -2378,133 +2997,6 @@ class MainWindowController(QObject):
         job.dialog.show()
 
         job.thread.start()
-
-    # @Slot(str)
-    # def on_download_error(self, message):
-    #     dialog = self.download_dialog
-
-    #     if dialog is not None:
-    #         dialog.log.appendPlainText(
-    #             f"[KLAIDA] {message}"
-    #         )
-
-    #         dialog.status_label.setText(
-    #             "Atsisiuntimas nepavyko."
-    #         )
-
-    #         dialog.finish()
-
-    #     self.set_status("Atsisiuntimas nepavyko.")
-    #     self.set_download_state("error")
-    #     self.refresh_data()
-
-    #     if dialog is not None and dialog.isVisible():
-    #         self.download_blink_timer.stop()
-
-    # @Slot(object)
-    # def on_download_success(self, summary):
-    #     failed = summary.get("failed", [])
-    #     skipped = summary.get("skipped", [])
-    #     successful = summary.get("successful", [])
-    #     cancelled = summary.get("cancelled", False)
-
-    #     dialog = self.download_dialog
-
-    #     if cancelled:
-    #         state = "cancelled"
-    #         heading = "Atsisiuntimas sustabdytas."
-    #     elif failed or not summary.get("complete"):
-    #         state = "error"
-    #         heading = "Atsisiuntimas baigtas su klaidomis."
-    #     else:
-    #         state = "success"
-    #         heading = "Atsisiuntimas sėkmingai baigtas."
-
-    #     message = (
-    #         f"{heading}\n\n"
-    #         f"Naujai atsisiųsta: {len(successful)}\n"
-    #         f"Jau buvo: {len(skipped)}\n"
-    #         f"Nepavyko: {len(failed)}\n"
-    #         f"Ištrinta: {len(summary.get('deleted', []))}\n\n"
-    #         f"Katalogas: {summary.get('directory', '—')}"
-    #     )
-
-    #     visible = dialog.isVisible() and not dialog.isMinimized()
-
-    #     dialog.add_event(
-    #         message,
-    #         {
-    #             "event": "cancelled" if cancelled else "complete",
-    #             "summary": summary
-    #         }
-    #     )
-
-    #     dialog.finish()
-    #     dialog.status_label.setText(heading)
-
-    #     self.set_status(heading)
-    #     self.refresh_data()
-    #     self.set_download_state(state)
-
-    #     if visible:
-    #         self.download_blink_timer.stop()
-
-    #         if state == "success":
-    #             dialog.accept()
-
-    #             QMessageBox.information(
-    #                 self.window,
-    #                 "Atsisiuntimo rezultatas",
-    #                 message
-    #             )
-
-
-    # def show_download_progress(self):
-    #     dialog = getattr(self, "download_dialog", None)
-
-    #     if dialog is None:
-    #         QMessageBox.information(
-    #             self.window,
-    #             "Atsisiuntimai",
-    #             "Šiuo metu atsisiuntimų nėra."
-    #         )
-    #         return
-
-    #     dialog.showNormal()
-    #     dialog.raise_()
-    #     dialog.activateWindow()
-
-    #     self.download_blink_timer.stop()
-
-    # def on_download_dialog_closed(self, result):
-    #     if self.download_state == "running":
-    #         return
-
-    #     dialog = getattr(self, "download_dialog", None)
-
-    #     self.download_dialog = None
-    #     self.set_download_state("idle")
-
-    #     if dialog is not None:
-    #         dialog.deleteLater()
-
-    #     if self.download_thread is None:
-    #         self.btn_download.setEnabled(True)
-    
-
-    # @Slot()
-    # def on_download_finished(self):
-    #     if self.download_thread:
-    #         self.download_thread.deleteLater()
-
-    #     self.download_thread = None
-    #     self.download_worker = None
-    #     self.download_control = None
-
-    #     if self.btn_download:
-    #         self.btn_download.setEnabled(
-    #             self.download_state == "idle"
-    #         )
 
     def download_jobs_changed(self):
 
@@ -3010,9 +3502,6 @@ class MainWindowController(QObject):
             self.save_settings()
             self.clear_highlight(self.edit_data_dir)
             self.set_status(f"Duomenų katalogas nustatytas: {folder}")
-
-    
-    
     
     def choose_territory_file(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -3156,30 +3645,101 @@ class MainWindowController(QObject):
             QMessageBox.warning(self.window, "Katalogas nerastas", f"Nerastas katalogas:\n{path or '(nenustatytas)'}")
             self.show_settings_page(highlight="directory")
 
-    # def process_selected(self):
-    #     selected = self.data_table.selectionModel().selectedRows() if self.data_table else []
-    #     if len(selected) != 1:
-    #         QMessageBox.information(self.window, "Apdorojimas", "Pasirink vieną atsisiųstą datą lentelėje.")
-    #         return
-    #     date_text = self.data_table.item(selected[0].row(), 1).text()
-    #     try:
-    #         import qgis_runner
-    #         fn = getattr(qgis_runner, "run_qgis_processing", None)
-    #         if not callable(fn):
-    #             raise RuntimeError("qgis_runner.run_qgis_processing funkcija nerasta.")
-    #         params = inspect.signature(fn).parameters
-    #         if len(params) == 0:
-    #             fn()
-    #         elif "date" in params:
-    #             fn(date=date_text)
-    #         else:
-    #             fn(date_text)
-    #         QMessageBox.information(self.window, "Apdorojimas", f"Apdorojimo funkcija baigė darbą datai {date_text}. Patikrink rezultatų būseną.")
-    #         self.refresh_data()
-    #     except Exception as exc:
-    #         QMessageBox.critical(self.window, "Apdorojimo klaida", f"Nepavyko paleisti apdorojimo:\n{exc}\n\n{traceback.format_exc()}")
+
+    def show_processing_logs_menu(self, position):
+
+        menu = self.processing_logs.createStandardContextMenu()
+
+        menu.addSeparator()
+
+        save_action = menu.addAction(
+            "Išsaugoti visą žurnalą"
+        )
+
+        save_action.setEnabled(
+            bool(self.processing_log_history)
+        )
+
+        save_action.triggered.connect(
+            self.save_processing_logs
+        )
+
+        menu.exec(
+            self.processing_logs.mapToGlobal(position)
+        )
 
 
+    def save_processing_logs(self):
+
+        if not self.processing_log_history:
+            QMessageBox.information(
+                self.window,
+                "Apdorojimo žurnalas",
+                "Žurnalas dar tuščias.",
+            )
+            return
+
+        timestamp = datetime.now().strftime(
+            "%Y-%m-%d_%H-%M-%S"
+        )
+
+        filename = f"DL_apdorojimas_{timestamp}.txt"
+
+        default_path = str(
+            Path.home() / filename
+        )
+
+        file_path, _ = QFileDialog.getSaveFileName(
+            self.window,
+            "Išsaugoti apdorojimo žurnalą",
+            default_path,
+            "Tekstiniai failai (*.txt)",
+        )
+
+        if not file_path:
+            return
+
+        if not file_path.lower().endswith(".txt"):
+            file_path += ".txt"
+
+        header = [
+            "=" * 60,
+            "DL – APDOROJIMO ŽURNALAS",
+            "=" * 60,
+            self.processing_date.text(),
+            f"Būsena: {self.processing_status.text()}",
+            f"Progresas: {self.processing_percent.text()}",
+            self.processing_elapsed_label.text(),
+            f"Eksportuota: {datetime.now():%Y-%m-%d %H:%M:%S}",
+            "=" * 60,
+            "",
+        ]
+
+        content = "\n".join(
+            header + self.processing_log_history
+        ) + "\n"
+
+        try:
+            Path(file_path).write_text(
+                content,
+                encoding="utf-8-sig",
+            )
+
+        except OSError as exc:
+
+            QMessageBox.warning(
+                self.window,
+                "Išsaugojimo klaida",
+                f"Nepavyko išsaugoti žurnalo:\n{exc}",
+            )
+
+            return
+
+        QMessageBox.information(
+            self.window,
+            "Žurnalas išsaugotas",
+            f"Žurnalas sėkmingai išsaugotas:\n{file_path}",
+        )
 
     def toggle_processing_logs(self):
         visible = not self.processing_logs.isVisible()
@@ -3213,26 +3773,55 @@ class MainWindowController(QObject):
     @Slot(str)
     def on_processing_log(self, message):
 
+        timestamp = datetime.now().strftime(
+            "%H:%M:%S"
+        )
+
         if message.startswith("[ERROR]"):
-            logger.error("Apdorojimo arba valymo klaida")
-        else:
-            logger.info("Apdorojimas: %s", message)
+            logger.error(
+                "Apdorojimo arba valymo klaida"
+            )
 
-        self.processing_logs.appendPlainText(message)
+        elif not message.startswith(
+            ("[QGIS]", "[STDERR]")
+        ):
+            logger.info(
+                "Apdorojimas: %s", message
+            )
 
-        scrollbar = self.processing_logs.verticalScrollBar()
+        formatted_message = f"[{timestamp}] {message}"
+
+        self.processing_log_history.append(
+            formatted_message
+        )
+
+        self.processing_logs.appendPlainText(
+            formatted_message
+        )
+
+        self.btn_save_processing_logs.setEnabled(True)
+
+        scrollbar = (
+            self.processing_logs.verticalScrollBar()
+        )
+
         scrollbar.setValue(scrollbar.maximum())
 
     @Slot(object)
     def on_processing_success(self, result):
-        self.processing_timer.stop()
-        self.processing_bar.setValue(100)
-        self.processing_percent.setText("100%")
-        self.processing_status.setText("Sėkmingai baigta")
-        self.processing_stage.setText("Apdorojimas baigtas")
-        self.processing_layer.setText("Apdorojimas ir validacija baigti")
+        cleanup_failed = False
+
+        self.processing_bar.setValue(95)
+        self.processing_percent.setText("95%")
+        self.processing_status.setText("Užbaigiama")
+        self.processing_stage.setText("Užbaigimas")
+        self.processing_layer.setText(
+            "Apdorojimas ir validacija baigti"
+        )
         self.processing_layers.setText("Validacija sėkminga")
-        self.on_processing_log("[OK] Apdorojimas ir validacija sėkmingi")
+        self.on_processing_log(
+            "[OK] Apdorojimas ir validacija sėkmingi"
+        )
 
         from local_data import EXPECTED_RASTERS
         all_rasters = {Path(name).name.removesuffix("_LT.tif") for name in EXPECTED_RASTERS}
@@ -3285,6 +3874,7 @@ class MainWindowController(QObject):
                 )
                 self.processing_layer.setText("Pradiniai failai pašalinti")
             except Exception as exc:
+                cleanup_failed = True
                 self.on_processing_log(f"[ERROR] Valymas: {exc}")
                 QMessageBox.warning(
                     self.window, "Valymo klaida",
@@ -3296,6 +3886,25 @@ class MainWindowController(QObject):
             self.on_processing_log("[OK] Pradiniai duomenys palikti")
             self.processing_layer.setText("Pradiniai duomenys išsaugoti")
 
+        self.update_processing_elapsed()
+        self.processing_timer.stop()
+
+        if cleanup_failed:
+            self.processing_status.setText(
+                "Baigta su įspėjimu"
+            )
+            self.processing_stage.setText(
+                "Valymas nepavyko"
+            )
+        else:
+            self.processing_bar.setValue(100)
+            self.processing_percent.setText("100%")
+            self.processing_status.setText(
+                "Sėkmingai baigta"
+            )
+            self.processing_stage.setText(
+                "Apdorojimas baigtas"
+            )
         self.refresh_data()
         extraction = result["extraction"]
         QMessageBox.information(
@@ -3340,8 +3949,6 @@ class MainWindowController(QObject):
         self.btn_process.setEnabled(True)
         self.processing_timer.stop()
 
-
-    
     def process_selected(self):
         if (
             self.processing_thread is not None
@@ -3461,9 +4068,15 @@ class MainWindowController(QObject):
         self.processing_layers.setText(
             "Laukiama QGIS rezultatų"
         )
+        self.processing_log_history.clear()
         self.processing_logs.clear()
-        self.processing_logs.hide()
-        self.btn_processing_logs.setText("Rodyti žurnalą")
+        self.processing_logs.show()
+
+        self.btn_processing_logs.setText(
+            "Slėpti žurnalą"
+        )
+
+        self.btn_save_processing_logs.setEnabled(False)
 
         self.processing_elapsed.start()
         self.processing_timer.start(1000)
@@ -3521,10 +4134,6 @@ class MainWindowController(QObject):
             f"Pradėtas {date_text} apdorojimas"
         )
 
-
-
-
-
 def load_window():
     candidates = [BASE_DIR / "gui" / "main_window.ui", BASE_DIR / "main_window.ui",
                   BASE_DIR / "gui" / "main_window_responsive.ui", BASE_DIR / "main_window_responsive.ui"]
@@ -3541,7 +4150,6 @@ def load_window():
         raise RuntimeError(loader.errorString())
     return window
 
-
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("DL")
@@ -3554,7 +4162,6 @@ def main():
     except Exception as exc:
         QMessageBox.critical(None, "app'so paleidimo klaida", str(exc))
         raise
-
 
 if __name__ == "__main__":
     sys.exit(main())

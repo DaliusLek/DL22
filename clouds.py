@@ -1,4 +1,3 @@
-
 import time
 from datetime import datetime, timedelta
 
@@ -23,7 +22,10 @@ class CloudCalculationError(Exception):
 
 class CloudAuthenticationError(CloudCalculationError):
     """Copernicus autentifikacijos klaida."""
-    pass
+
+    def __init__(self, message, status_code=None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 EVALSCRIPT = """
@@ -112,7 +114,8 @@ def request_statistics(session, request_body, token, max_attempts):
                 raise CloudAuthenticationError(
                     f"Copernicus autentifikacijos klaida "
                     f"(HTTP {status}). "
-                    "Patikrink tokena ir prieigos teises."
+                    "Patikrink tokena ir prieigos teises.",
+                    status_code=status
                 )
 
             if status in RETRY_STATUS_CODES:

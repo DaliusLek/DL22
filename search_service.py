@@ -2,7 +2,7 @@ from aoi import load_aoi, get_bbox
 from copernicus_search import search_products, SearchCancelled
 from coverage import calculate_coverage
 from clouds import prepare_geometry, calculate_cloud_percentage, CloudAuthenticationError
-from auth import get_access_token
+from auth import get_access_token, ApiAuthenticationError
 import config
 
 class SearchServiceError(Exception):
@@ -15,19 +15,25 @@ def run_search(progress=None, territory_file=None, cancel_event=None):
 
     def stopped():
         return cancel_event is not None and cancel_event.is_set()
+    min_coverage = config.MIN_COVERAGE
+    max_cloud = config.MAX_CLOUD_OVER_LT
 
     notify('loading_aoi')
     geometry = load_aoi(territory_file)
     bbox = get_bbox(geometry)
     products = []
     results = []
+    all_results = []
     failed_dates = []
 
     def outcome(cancelled=False):
         return {
-            'geometry': geometry, 'products': products,
-            'results': results, 'failed_dates': failed_dates,
-            'cancelled': cancelled,
+        'geometry': geometry,
+        'products': products,
+        'results': results,
+        'all_results': all_results,
+        'failed_dates': failed_dates,
+        'cancelled': cancelled,
         }
 
     if stopped():
@@ -46,13 +52,14 @@ def run_search(progress=None, territory_file=None, cancel_event=None):
 
     notify('calculating_coverage')
     coverage_results = calculate_coverage(products, geometry)
-    candidates = [r for r in coverage_results if r['coverage'] >= config.MIN_COVERAGE]
+    # candidates = [r for r in coverage_results if r['coverage'] >= config.MIN_COVERAGE]
+    candidates = coverage_results
     notify('coverage_calculated', count=len(candidates))
     if stopped() or not candidates:
         return outcome(stopped())
 
     notify('authenticating')
-    token = get_access_token()
+    get_access_token()
     if stopped():
         return outcome(True)
     notify('preparing_geometry')
@@ -60,19 +67,59 @@ def run_search(progress=None, territory_file=None, cancel_event=None):
 
     def check_date(item, index, total, retry=False):
         notify('checking_clouds', date=item['date'], index=index, total=total, retry=retry)
-        cloud = calculate_cloud_percentage(item['date'], geometry_3035, token)
+        token = get_access_token()
+
+        try:
+            cloud = calculate_cloud_percentage(
+                item['date'],
+                geometry_3035,
+                token
+            )
+
+        except CloudAuthenticationError as error:
+            if error.status_code != 401:
+                raise
+
+            token = get_access_token(force_refresh=True)
+
+            cloud = calculate_cloud_percentage(
+                item['date'],
+                geometry_3035,
+                token
+            )
+        # item['cloud'] = cloud
+        # notify('clouds_calculated', date=item['date'], cloud=cloud)
+        # if cloud <= config.MAX_CLOUD_OVER_LT:
+        #     results.append(item)
+        #     notify('result_found', result=dict(item), count=len(results))
         item['cloud'] = cloud
-        notify('clouds_calculated', date=item['date'], cloud=cloud)
-        if cloud <= config.MAX_CLOUD_OVER_LT:
-            results.append(item)
-            notify('result_found', result=dict(item), count=len(results))
+
+        all_results.append(dict(item))
+
+        notify(
+            'clouds_calculated',
+            date=item['date'],
+            cloud=cloud,
+            result=dict(item)
+        )
+        if (
+            item['coverage'] >= min_coverage
+            and cloud <= max_cloud
+        ):
+            results.append(dict(item))
+
+            notify(
+                'result_found',
+                result=dict(item),
+                count=len(results)
+            )
 
     for index, item in enumerate(candidates, 1):
         if stopped():
             return outcome(True)
         try:
             check_date(item, index, len(candidates))
-        except CloudAuthenticationError:
+        except (CloudAuthenticationError, ApiAuthenticationError):
             raise
         except Exception as error:
             failed_dates.append(item)
@@ -86,7 +133,7 @@ def run_search(progress=None, territory_file=None, cancel_event=None):
             return outcome(True)
         try:
             check_date(item, index, len(retry_dates), retry=True)
-        except CloudAuthenticationError:
+        except (CloudAuthenticationError, ApiAuthenticationError):
             raise
         except Exception as error:
             failed_dates.append(item)

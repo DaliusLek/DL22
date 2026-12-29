@@ -3,13 +3,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
-
+from time import perf_counter
 import numpy as np
 from sentinel_metadata import (
     read_reflectance_metadata,
     get_band_offset,
 )
-
+from math import floor, ceil
 import processing
 from osgeo import gdal
 from qgis.core import (
@@ -58,6 +58,9 @@ INDEX_REQUIREMENTS = {
 DEFAULT_RASTERS = [name for name, pattern in RASTERS]
 DEFAULT_INDICES = ["NDVI", "NDMI", "BSI"]
 RASTER_ALGORITHM_VERSION = "reflectance-v3"
+ENABLE_AOI_WINDOW = True
+AOI_PADDING_PIXELS = 16
+ENABLE_VIRTUAL_REFLECTANCE = True
 
 def resolve_processing_selection(
     selected_rasters=None,
@@ -114,26 +117,93 @@ def get_raster_crs(file_path):
     return layer.crs().authid() or layer.crs().toWkt()
 
 
-def is_valid_raster(file_path):
-    if not os.path.isfile(file_path) or os.path.getsize(file_path) == 0:
+# def is_valid_raster(file_path):
+#     if not os.path.isfile(file_path) or os.path.getsize(file_path) == 0:
+#         return False
+#     layer = QgsRasterLayer(str(file_path), os.path.basename(file_path))
+#     if not layer.isValid() or layer.width() <= 0 or layer.height() <= 0:
+#         return False
+#     dataset = gdal.Open(str(file_path), gdal.GA_ReadOnly)
+#     if dataset is None:
+#         return False
+#     try:
+#         if dataset.RasterCount < 1:
+#             return False
+#         for band_index in range(1, dataset.RasterCount + 1):
+#             band = dataset.GetRasterBand(band_index)
+#             if band is None or band.GetStatistics(False, True) is None:
+#                 return False
+#         return True
+#     except Exception as error:
+#         print(f"Rasterio patikros klaida: {error}")
+#         return False
+#     finally:
+#         dataset = None
+
+def is_valid_raster(
+    file_path,
+    check_statistics=True
+):
+    if (
+        not os.path.isfile(file_path)
+        or os.path.getsize(file_path) == 0
+    ):
         return False
-    layer = QgsRasterLayer(str(file_path), os.path.basename(file_path))
-    if not layer.isValid() or layer.width() <= 0 or layer.height() <= 0:
+
+    layer = QgsRasterLayer(
+        str(file_path),
+        os.path.basename(file_path)
+    )
+
+    if (
+        not layer.isValid()
+        or layer.width() <= 0
+        or layer.height() <= 0
+        or not layer.crs().isValid()
+    ):
         return False
-    dataset = gdal.Open(str(file_path), gdal.GA_ReadOnly)
+
+    dataset = gdal.Open(
+        str(file_path),
+        gdal.GA_ReadOnly
+    )
+
     if dataset is None:
         return False
+
     try:
         if dataset.RasterCount < 1:
             return False
-        for band_index in range(1, dataset.RasterCount + 1):
-            band = dataset.GetRasterBand(band_index)
-            if band is None or band.GetStatistics(False, True) is None:
+
+        for band_index in range(
+            1, dataset.RasterCount + 1
+        ):
+            band = dataset.GetRasterBand(
+                band_index
+            )
+
+            if band is None:
                 return False
+
+            if check_statistics:
+                statistics = band.GetStatistics(
+                    False,
+                    True
+                )
+
+                if statistics is None:
+                    return False
+
         return True
+
     except Exception as error:
-        print(f"Rasterio patikros klaida: {error}")
+        print(
+            f"Rastrio patikros klaida: {error}",
+            flush=True,
+        )
+
         return False
+
     finally:
         dataset = None
 
@@ -228,14 +298,144 @@ def find_product_xml(jp2_path):
         f"Nerastas MTD_MSIL2A.xml produktui: {jp2_path}"
     )
 
+def get_aoi_warp_options(source, target_crs):
+    """
+    Apskaičiuoja AOI apimantį rastrio langą,
+    išlaikant originalų pikselių tinklelį.
+    """
+
+    gt = source.GetGeoTransform()
+
+    pixel_x = gt[1]
+    pixel_y = -gt[5]
+
+    if (
+        gt[2] != 0
+        or gt[4] != 0
+        or pixel_x <= 0
+        or pixel_y <= 0
+        or pixel_x != pixel_y
+    ):
+        return {}
+
+    layer = get_aoi_layer()
+
+    transform = QgsCoordinateTransform(
+        layer.crs(),
+        QgsCoordinateReferenceSystem(target_crs),
+        QgsProject.instance(),
+    )
+
+    extent = transform.transformBoundingBox(
+        layer.extent()
+    )
+
+    width = source.RasterXSize
+    height = source.RasterYSize
+
+    source_left = gt[0]
+    source_right = gt[0] + width * pixel_x
+
+    source_top = gt[3]
+    source_bottom = gt[3] - height * pixel_y
+
+    # Jei AOI netelpa vienoje plytelėje,
+    # naudojamas ankstesnis algoritmas.
+    if (
+        extent.xMinimum() < source_left
+        or extent.xMaximum() > source_right
+        or extent.yMinimum() < source_bottom
+        or extent.yMaximum() > source_top
+    ):
+        return {}
+
+    padding = AOI_PADDING_PIXELS
+
+    x0 = max(
+        0,
+        floor(
+            (extent.xMinimum() - gt[0]) / pixel_x
+        ) - padding
+    )
+
+    x1 = min(
+        width,
+        ceil(
+            (extent.xMaximum() - gt[0]) / pixel_x
+        ) + padding
+    )
+
+    y0 = max(
+        0,
+        floor(
+            (gt[3] - extent.yMaximum()) / pixel_y
+        ) - padding
+    )
+
+    y1 = min(
+        height,
+        ceil(
+            (gt[3] - extent.yMinimum()) / pixel_y
+        ) + padding
+    )
+
+    if x1 <= x0 or y1 <= y0:
+        return {}
+
+    cropped_width = x1 - x0
+    cropped_height = y1 - y0
+
+    original_pixels = width * height
+
+    cropped_pixels = (
+        cropped_width * cropped_height
+    )
+
+    if cropped_pixels >= original_pixels * 0.9:
+        return {}
+
+    reduction = (
+        1 - cropped_pixels / original_pixels
+    ) * 100
+
+    print(
+        f"[OPTIMIZATION] Originalus rastras: "
+        f"{width} x {height}",
+        flush=True,
+    )
+
+    print(
+        f"[OPTIMIZATION] Apdorojamas langas: "
+        f"{cropped_width} x {cropped_height}",
+        flush=True,
+    )
+
+    print(
+        f"[OPTIMIZATION] Pikselių sumažinta: "
+        f"{reduction:.2f} %",
+        flush=True,
+    )
+
+    return {
+        "outputBounds": (
+            gt[0] + x0 * pixel_x,
+            gt[3] - y1 * pixel_y,
+            gt[0] + x1 * pixel_x,
+            gt[3] - y0 * pixel_y,
+        ),
+        "width": cropped_width,
+        "height": cropped_height,
+    }
 
 def prepare_reflectance_raster(
     input_file,
     name,
     output_file,
-    target_crs
+    target_crs,
+    crop_to_aoi=False,
+    same_crs=False,
 ):
-    """Konvertuoja JP2 į Float32 atspindžio rastrą."""
+    """Blokais konvertuoja JP2 į atspindžio rastrą."""
 
     xml_path = find_product_xml(input_file)
     metadata = read_reflectance_metadata(xml_path)
@@ -244,81 +444,230 @@ def prepare_reflectance_raster(
     quantification = metadata["quantification"]
 
     source = gdal.Open(str(input_file))
-    if source is None:
-        raise RuntimeError(f"Nepavyko atidaryti {input_file}")
 
-    os.makedirs(os.path.dirname(output_file), exist_ok=True)
+    if source is None:
+        raise RuntimeError(
+            f"Nepavyko atidaryti {input_file}"
+        )
+
+    os.makedirs(
+        os.path.dirname(output_file),
+        exist_ok=True
+    )
 
     temp_file = output_file + ".tmp.tif"
 
     if os.path.exists(temp_file):
         os.remove(temp_file)
 
-    warped = gdal.Warp(
-        temp_file,
-        source,
-        dstSRS=target_crs,
-        resampleAlg=gdal.GRA_NearestNeighbour,
-        srcNodata=0,
-        dstNodata=-9999,
-        outputType=gdal.GDT_Float32,
-        creationOptions=[
-            "TILED=YES",
-            "COMPRESS=LZW",
-            "BIGTIFF=IF_SAFER",
-        ],
+    warp_options = {}
+
+    if ENABLE_AOI_WINDOW and crop_to_aoi:
+        try:
+            warp_options = get_aoi_warp_options(
+                source,
+                target_crs
+            )
+
+        except Exception as error:
+            print(
+                f"[WARNING] Nepavyko optimizuoti AOI: "
+                f"{error}. Naudojamas visas rastras.",
+                flush=True,
+            )
+
+    warp_parameters = {
+        "dstSRS": target_crs,
+        "resampleAlg": gdal.GRA_NearestNeighbour,
+        "srcNodata": 0,
+        "dstNodata": -9999,
+        "outputType": gdal.GDT_Float32,
+        **warp_options,
+    }
+
+    creation_options = [
+        "TILED=YES",
+        "COMPRESS=LZW",
+        "BIGTIFF=IF_SAFER",
+    ]
+
+    gt = source.GetGeoTransform()
+
+    use_virtual = (
+        ENABLE_VIRTUAL_REFLECTANCE
+        and same_crs
+        and gt[2] == 0
+        and gt[4] == 0
+        and gt[1] > 0
+        and gt[5] < 0
+        and gt[1] == -gt[5]
     )
 
-    if warped is None:
-        raise RuntimeError("Nepavyko reprojektuoti rastrio.")
-
     warped = None
-    source = None
-
-    dataset = gdal.Open(temp_file, gdal.GA_Update)
-    if dataset is None:
-        raise RuntimeError("Nepavyko atidaryti laikino TIFF.")
-
-    band = dataset.GetRasterBand(1)
-
-    block_size = 512
-
-    for y in range(0, dataset.RasterYSize, block_size):
-        rows = min(block_size, dataset.RasterYSize - y)
-
-        for x in range(0, dataset.RasterXSize, block_size):
-            cols = min(block_size, dataset.RasterXSize - x)
-
-            values = band.ReadAsArray(
-                x, y, cols, rows
-            ).astype(np.float32)
-
-            valid = (
-                np.isfinite(values)
-                & (values != -9999)
-                & (values != 32767)
-            )
-
-            result = np.full(
-                values.shape, -9999, dtype=np.float32
-            )
-
-            result[valid] = (
-                values[valid] + offset
-            ) / quantification
-
-            band.WriteArray(result, x, y)
-
-    band.SetNoDataValue(-9999)
-    band.FlushCache()
-    dataset.FlushCache()
     dataset = None
+    input_band = None
+    output_band = None
+
+    try:
+
+        if use_virtual:
+
+            print(
+                f"[OPTIMIZATION] {name}: "
+                f"naudojamas virtualus atspindžio rastras",
+                flush=True,
+            )
+
+            warped = gdal.Warp(
+                "",
+                source,
+                format="VRT",
+                **warp_parameters,
+            )
+
+            if warped is None:
+                raise RuntimeError(
+                    "Nepavyko sukurti virtualaus rastrio."
+                )
+
+            driver = gdal.GetDriverByName("GTiff")
+
+            dataset = driver.Create(
+                temp_file,
+                warped.RasterXSize,
+                warped.RasterYSize,
+                1,
+                gdal.GDT_Float32,
+                options=creation_options + [
+                    "BLOCKXSIZE=512",
+                    "BLOCKYSIZE=512",
+                ],
+            )
+
+            if dataset is None:
+                raise RuntimeError(
+                    "Nepavyko sukurti TIFF rastrio."
+                )
+
+            dataset.SetGeoTransform(
+                warped.GetGeoTransform()
+            )
+
+            dataset.SetProjection(
+                warped.GetProjection()
+            )
+
+            dataset.SetMetadata(
+                warped.GetMetadata()
+            )
+
+            input_band = warped.GetRasterBand(1)
+
+        else:
+
+            # Ankstesnis metodas reprojekcijos atvejams.
+            warped = gdal.Warp(
+                temp_file,
+                source,
+                creationOptions=creation_options,
+                **warp_parameters,
+            )
+
+            if warped is None:
+                raise RuntimeError(
+                    "Nepavyko reprojektuoti rastrio."
+                )
+
+            warped = None
+
+            dataset = gdal.Open(
+                temp_file,
+                gdal.GA_Update
+            )
+
+            if dataset is None:
+                raise RuntimeError(
+                    "Nepavyko atidaryti laikino TIFF."
+                )
+
+            input_band = dataset.GetRasterBand(1)
+
+        output_band = dataset.GetRasterBand(1)
+
+        output_band.SetNoDataValue(-9999)
+
+        block_size = 512
+
+        for y in range(
+            0, dataset.RasterYSize, block_size
+        ):
+            rows = min(
+                block_size,
+                dataset.RasterYSize - y
+            )
+
+            for x in range(
+                0, dataset.RasterXSize, block_size
+            ):
+                cols = min(
+                    block_size,
+                    dataset.RasterXSize - x
+                )
+
+                values = input_band.ReadAsArray(
+                    x, y, cols, rows
+                )
+
+                if values is None:
+                    raise RuntimeError(
+                        "Nepavyko nuskaityti rastrio."
+                    )
+
+                values = values.astype(np.float32)
+
+                valid = (
+                    np.isfinite(values)
+                    & (values != -9999)
+                    & (values != 32767)
+                )
+
+                result = np.full(
+                    values.shape,
+                    -9999,
+                    dtype=np.float32
+                )
+
+                result[valid] = (
+                    values[valid] + offset
+                ) / quantification
+
+                status = output_band.WriteArray(
+                    result,
+                    x,
+                    y
+                )
+
+                if status not in (None, gdal.CE_None):
+                    raise RuntimeError(
+                        "Nepavyko įrašyti rastrio bloko."
+                    )
+
+        output_band.FlushCache()
+        dataset.FlushCache()
+
+    finally:
+        input_band = None
+        output_band = None
+        dataset = None
+        warped = None
+        source = None
 
     os.replace(temp_file, output_file)
 
     print(
         f"Atspindžio rastras paruoštas: {name} "
-        f"(offset={offset}, Q={quantification})"
+        f"(offset={offset}, Q={quantification})",
+        flush=True,
     )
 
     return output_file
@@ -334,7 +683,7 @@ def _raster_output_is_current(clipped_path, signature, product_signature, expect
     )
 
 
-def _prepare_spectral_input(input_file, name, output_dir, target_crs, product_signature):
+def _prepare_spectral_input(input_file, name, output_dir, target_crs, product_signature, crop_to_aoi=False, same_crs=False):
     """Prepare a reflectance raster for the mosaic."""
     file_id = hashlib.sha256(
         (
@@ -359,7 +708,9 @@ def _prepare_spectral_input(input_file, name, output_dir, target_crs, product_si
         input_file,
         name,
         reflectance_path,
-        target_crs
+        target_crs,
+        crop_to_aoi=crop_to_aoi,
+        same_crs=same_crs
     )
     return reflectance_path
 
@@ -408,14 +759,32 @@ def _prepare_mosaic_inputs(files, name, output_dir, temp_dir, target_crs, produc
     merge_files = []
     spectral_band = name.startswith("B")
     for index, input_file in enumerate(files, start=1):
-        if not is_valid_raster(input_file):
-            raise RuntimeError(f"Netinkamas pradinis rastras: {input_file}")
+        if not is_valid_raster(
+            input_file,
+            check_statistics=False
+        ):
+            raise RuntimeError(
+                f"Netinkamas pradinis rastras: {input_file}"
+            )
         source_crs = get_raster_crs(input_file)
         print(f"[{index}/{len(files)}] {os.path.basename(input_file)} ({source_crs})")
         if spectral_band:
-            merge_files.append(_prepare_spectral_input(
-                input_file, name, output_dir, target_crs, product_signature
-            ))
+            merge_files.append(
+                _prepare_spectral_input(
+                    input_file,
+                    name,
+                    output_dir,
+                    target_crs,
+                    product_signature,
+                    crop_to_aoi=(
+                        len(files) == 1
+                        and source_crs == target_crs
+                    ),
+                    same_crs=(
+                        source_crs == target_crs
+                    ),
+                )
+            )
         elif source_crs == target_crs:
             merge_files.append(input_file)
         else:
@@ -502,61 +871,229 @@ def _save_raster_result(temp_clipped, clipped_path, signature, product_signature
         product_signature
     )
 
+def timed_operation(label, function, *args, **kwargs):
+    started = perf_counter()
 
+    print(f"[START] {label}", flush=True)
+
+    try:
+        result = function(*args, **kwargs)
+
+    except Exception:
+        elapsed = perf_counter() - started
+        print(
+            f"[ERROR] {label} nepavyko ({elapsed:.2f} s)",
+            flush=True,
+        )
+        raise
+
+    elapsed = perf_counter() - started
+
+    print(
+        f"[OK] {label} ({elapsed:.2f} s)",
+        flush=True,
+    )
+
+    return result
+
+# def process_raster(date, name, pattern, target_crs=None, signature=None):
+#     """Coordinate the existing raster processing stages."""
+#     print(f"\n{'=' * 45}\nAPDOROJAMA: {name}\n{'=' * 45}")
+
+#     target_crs = target_crs or get_target_crs()
+#     signature = signature or aoi_signature(target_crs)
+#     date_dir = os.path.join(config.DOWNLOAD_BASE_DIR, date)
+#     output_dir = os.path.join(date_dir, "processed")
+#     temp_dir = os.path.join(output_dir, "temp_reprojected")
+#     vrt_dir = os.path.join(output_dir, "vrt")
+#     os.makedirs(temp_dir, exist_ok=True)
+#     os.makedirs(vrt_dir, exist_ok=True)
+
+#     clipped_path = os.path.join(output_dir, f"{name}_LT.tif")
+#     product_signature = get_product_signature(date)
+#     expected_algorithm = (
+#         RASTER_ALGORITHM_VERSION
+#         if name.startswith("B")
+#         else "standard-v1"
+#     )
+
+#     if _raster_output_is_current(clipped_path, signature, product_signature, expected_algorithm):
+#         print(f"{name}: rezultatas jau tinkamas. Praleidžiama.")
+#         return True
+
+#     files = find_files(date_dir, pattern)
+#     if not files:
+#         print(f"{name}: failų pagal {pattern} nerasta.")
+#         return False
+
+#     print(f"Rasta failų: {len(files)} | Tikslinis CRS: {target_crs}")
+#     spectral_band = name.startswith("B")
+#     try:
+#         merge_files = _prepare_mosaic_inputs(
+#             files, name, output_dir, temp_dir, target_crs, product_signature
+#         )
+#     except Exception as error:
+#         print(f"{name}: reprojekcijos klaida: {error}")
+#         return False
+
+#     if not merge_files:
+#         print(f"{name}: nėra rastrų mozaikai.")
+#         return False
+
+#     vrt_path = os.path.join(vrt_dir, f"{name}_mosaic.vrt")
+#     try:
+#         _build_mosaic(vrt_path, merge_files, target_crs, spectral_band)
+#         temp_clipped = _clip_mosaic(vrt_path, clipped_path, name, target_crs, spectral_band)
+#         _save_raster_result(temp_clipped, clipped_path, signature, product_signature, expected_algorithm)
+#         print(f"{name} BAIGTA: {clipped_path}")
+#         return True
+
+#     except Exception as error:
+#         print(f"{name}: VRT / apkarpymo klaida: {error}")
+#         return False
 def process_raster(date, name, pattern, target_crs=None, signature=None):
-    """Coordinate the existing raster processing stages."""
-    print(f"\n{'=' * 45}\nAPDOROJAMA: {name}\n{'=' * 45}")
+    """Coordinate raster processing stages with detailed timing."""
+
+    started = perf_counter()
+
+    print(
+        f"\n{'=' * 45}\n"
+        f"[START] APDOROJAMA: {name}\n"
+        f"{'=' * 45}",
+        flush=True,
+    )
 
     target_crs = target_crs or get_target_crs()
     signature = signature or aoi_signature(target_crs)
+
     date_dir = os.path.join(config.DOWNLOAD_BASE_DIR, date)
     output_dir = os.path.join(date_dir, "processed")
     temp_dir = os.path.join(output_dir, "temp_reprojected")
     vrt_dir = os.path.join(output_dir, "vrt")
+
     os.makedirs(temp_dir, exist_ok=True)
     os.makedirs(vrt_dir, exist_ok=True)
 
     clipped_path = os.path.join(output_dir, f"{name}_LT.tif")
     product_signature = get_product_signature(date)
+
     expected_algorithm = (
         RASTER_ALGORITHM_VERSION
         if name.startswith("B")
         else "standard-v1"
     )
 
-    if _raster_output_is_current(clipped_path, signature, product_signature, expected_algorithm):
-        print(f"{name}: rezultatas jau tinkamas. Praleidžiama.")
+    print(
+        f"[INFO] {name}: tikrinamas esamas rezultatas",
+        flush=True,
+    )
+
+    if _raster_output_is_current(
+        clipped_path,
+        signature,
+        product_signature,
+        expected_algorithm,
+    ):
+        print(
+            f"[SKIP] {name}: rezultatas jau tinkamas "
+            f"({perf_counter() - started:.2f} s)",
+            flush=True,
+        )
         return True
 
     files = find_files(date_dir, pattern)
+
     if not files:
-        print(f"{name}: failų pagal {pattern} nerasta.")
+        print(
+            f"[ERROR] {name}: failų pagal {pattern} nerasta.",
+            flush=True,
+        )
         return False
 
-    print(f"Rasta failų: {len(files)} | Tikslinis CRS: {target_crs}")
+    print(
+        f"[INFO] Rasta failų: {len(files)} | "
+        f"Tikslinis CRS: {target_crs}",
+        flush=True,
+    )
+
     spectral_band = name.startswith("B")
+
     try:
-        merge_files = _prepare_mosaic_inputs(
-            files, name, output_dir, temp_dir, target_crs, product_signature
+        merge_files = timed_operation(
+            f"{name}: įvesties rastrų paruošimas",
+            _prepare_mosaic_inputs,
+            files,
+            name,
+            output_dir,
+            temp_dir,
+            target_crs,
+            product_signature,
         )
+
     except Exception as error:
-        print(f"{name}: reprojekcijos klaida: {error}")
+        print(
+            f"[ERROR] {name}: įvesties paruošimo klaida: {error}",
+            flush=True,
+        )
         return False
 
     if not merge_files:
-        print(f"{name}: nėra rastrų mozaikai.")
+        print(
+            f"[ERROR] {name}: nėra rastrų mozaikai.",
+            flush=True,
+        )
         return False
 
     vrt_path = os.path.join(vrt_dir, f"{name}_mosaic.vrt")
+
     try:
-        _build_mosaic(vrt_path, merge_files, target_crs, spectral_band)
-        temp_clipped = _clip_mosaic(vrt_path, clipped_path, name, target_crs, spectral_band)
-        _save_raster_result(temp_clipped, clipped_path, signature, product_signature, expected_algorithm)
-        print(f"{name} BAIGTA: {clipped_path}")
+        timed_operation(
+            f"{name}: VRT mozaikos kūrimas",
+            _build_mosaic,
+            vrt_path,
+            merge_files,
+            target_crs,
+            spectral_band,
+        )
+
+        temp_clipped = timed_operation(
+            f"{name}: apkarpymas ir rezultato patikra",
+            _clip_mosaic,
+            vrt_path,
+            clipped_path,
+            name,
+            target_crs,
+            spectral_band,
+        )
+
+        timed_operation(
+            f"{name}: galutinio rezultato išsaugojimas",
+            _save_raster_result,
+            temp_clipped,
+            clipped_path,
+            signature,
+            product_signature,
+            expected_algorithm,
+        )
+
+        print(
+            f"[OK] {name} BAIGTA | "
+            f"Bendra trukmė: {perf_counter() - started:.2f} s",
+            flush=True,
+        )
+
+        print(
+            f"[INFO] Išsaugota: {clipped_path}",
+            flush=True,
+        )
+
         return True
 
     except Exception as error:
-        print(f"{name}: VRT / apkarpymo klaida: {error}")
+        print(
+            f"[ERROR] {name}: VRT / apkarpymo klaida: {error}",
+            flush=True,
+        )
         return False
 
 
@@ -565,6 +1102,7 @@ def process_all_rasters(
     selected_rasters=None,
     selected_indices=None
 ):
+    total_started = perf_counter()
     print(
         f"\n{'=' * 45}\n"
         f"SENTINEL-2 RASTERIŲ APDOROJIMAS\n"
@@ -595,12 +1133,26 @@ def process_all_rasters(
     print(f"Apdorojamos juostos: {len(rasters_to_process)}")
     print(f"Pasirinkti indeksai: {sorted(selection['indices'])}")
 
+
+    total_tasks = (
+        len(rasters_to_process)
+        + len(selection["indices"])
+    )
+
+    print(
+        f"[TASK] TOTAL {total_tasks}",
+        flush=True,
+    )
     success_count = 0
     failed_count = 0
 
     for index, (name, pattern) in enumerate(
         rasters_to_process, start=1
     ):
+        print(
+            f"[TASK] START {name}",
+            flush=True,
+        )
         print(
             f"\n[{index}/{len(rasters_to_process)}] {name}"
         )
@@ -620,6 +1172,11 @@ def process_all_rasters(
 
         if success:
             success_count += 1
+
+            print(
+                f"[TASK] DONE {name}",
+                flush=True,
+            )
         else:
             failed_count += 1
 
@@ -668,7 +1225,11 @@ def process_all_rasters(
 
     print()
     print("=" * 45)
-    print("VISAS APDOROJIMAS BAIGTAS SĖKMINGAI")
+    print(
+        "[OK] VISAS APDOROJIMAS BAIGTAS SĖKMINGAI | "
+        f"Trukmė: {perf_counter() - total_started:.2f} s",
+        flush=True,
+    )
     print("=" * 45)
 
     return True
